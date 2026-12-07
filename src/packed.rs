@@ -1,5 +1,5 @@
-//! `packed@1` for the simulator. A call's values are untyped JSON here, and
-//! `packed@1` puts no tags or widths on the wire, so the schema's types drive
+//! `comline.packed@1` for the simulator. A call's values are untyped JSON here, and
+//! `comline.packed@1` puts no tags or widths on the wire, so the schema's types drive
 //! the runtime's own [`Packed`] serializer and deserializer: the bytes are the
 //! ones a generated peer writes, and decoding refuses what it refuses.
 //!
@@ -93,7 +93,7 @@ fn find<'a>(types: &'a [TypeDef], name: &str) -> Option<&'a TypeDef> {
 }
 
 fn unknown(name: &str) -> String {
-    format!("`packed@1` can't encode a `{name}`: the project declares no such type")
+    format!("`comline.packed@1` can't encode a `{name}`: the project declares no such type")
 }
 
 // ── encoding ────────────────────────────────────────────────────────────────
@@ -541,7 +541,7 @@ mod tests {
         }
     }
 
-    /// The `Player` example from the `packed@1` reference page.
+    /// The `Player` example from the `comline.packed@1` reference page.
     fn player_types() -> Vec<TypeDef> {
         vec![
             TypeDef::Enum {

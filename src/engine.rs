@@ -15,8 +15,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use comline_runtime::comline2::{Comline2, Exchange, Message, Negotiated, Params, Refusal};
-use comline_runtime::contract::{Envelope, HandshakeFrame, RuntimeError, Side, WireFormat};
+use comline_runtime::handshake::v2::{Exchange, Message, Negotiated, Params, Refusal, V2};
+use comline_runtime::contract::{HandshakeFrame, Outcome, RuntimeError, Side, WireFormat};
 use serde_json::{json, Value};
 
 use crate::behavior::{BehaviorKind, BehaviorStep, SimOutcome};
@@ -24,13 +24,13 @@ use crate::clock::Clock;
 use crate::faults::{Direction, FaultSpec};
 use crate::format::Codec;
 use crate::frame::Tap;
-use crate::framing::WireFraming;
+use crate::envelope::WireEnvelope;
 use crate::generic::{BehaviorMap, GenericDispatch};
-use crate::model::{Connection, FramingChoice, Instance, Session};
+use crate::model::{Connection, EnvelopeChoice, Instance, Session};
 use crate::packed::Body;
 use crate::rng::Mulberry32;
 use crate::shape::{
-    find_protocol, protocol_number, ErrorShape, FnShape, Framing as ShapeFraming, ProtocolShape,
+    find_protocol, protocol_number, ErrorShape, FnShape, Envelope as ShapeEnvelope, ProtocolShape,
     SchemaShape, TypeDef,
 };
 use crate::wire::{Channel, SendOutcome, REORDER_FLUSH_MS};
@@ -96,9 +96,9 @@ struct Wire {
     server_id: String,
     client_name: String,
     server_name: String,
-    framing: WireFraming,
+    envelope: WireEnvelope,
     codec: Codec,
-    /// Every type the project declares, from every schema — `packed@1` lays a
+    /// Every type the project declares, from every schema — `comline.packed@1` lays a
     /// body out by them.
     types: Vec<TypeDef>,
     /// The server's schema's errors — a raised error's body is laid out by the
@@ -109,7 +109,7 @@ struct Wire {
     /// the wire's life: the inspector decodes old frames with it.
     fn_of: HashMap<u64, usize>,
     /// `None` when connected; otherwise why it was refused (`"handshake"` for a
-    /// version / framing / wire-format mismatch).
+    /// version / envelope / wire-format mismatch).
     error: Option<String>,
     /// How long a call on this wire waits for its reply before timing out.
     /// `0` = wait forever.
@@ -117,7 +117,7 @@ struct Wire {
     /// Set once a call has timed out — the client half is desynced, every later
     /// call fails fast until the connection is reopened.
     dead: bool,
-    /// Under `comline@2`: what the client end agreed, which says which calls
+    /// Under `comline.handshake@2`: what the client end agreed, which says which calls
     /// it may send (`degrade` fails a call the server lacks locally).
     negotiated: Option<Negotiated>,
     /// The number the protocol's frames carry on this connection.
@@ -200,7 +200,7 @@ pub struct WireInfo<'a> {
     pub client_name: &'a str,
     pub server_name: &'a str,
     pub fn_names: Vec<&'a str>,
-    pub framing: WireFraming,
+    pub envelope: WireEnvelope,
     pub codec: Codec,
     pub error: Option<&'a str>,
     pub dead: bool,
@@ -295,33 +295,33 @@ impl Engine {
 
         let behaviors = build_behaviors(server, proto, schema);
 
-        // Framing: the connection's choice, else the protocol's. Codec: the
+        // Envelope: the connection's choice, else the protocol's. Codec: the
         // connection's. JSON-RPC is a JSON text envelope — it can't carry a
-        // MessagePack or `packed@1` body, so those pairs are refused.
-        // A datagram@2 frame names its protocol by its number on the
+        // MessagePack or `comline.packed@1` body, so those pairs are refused.
+        // A comline.call@2 frame names its protocol by its number on the
         // connection: its position among every protocol in the package.
         let number = protocol_number(&session.shape, &server.schema_ns, &server.protocol);
-        let framing = match conn.framing {
-            FramingChoice::Auto => match proto.framing {
-                ShapeFraming::Jsonrpc => WireFraming::Jsonrpc,
-                ShapeFraming::Datagram => WireFraming::Datagram,
-                ShapeFraming::Datagram2 => WireFraming::Datagram2(number),
-                ShapeFraming::Datagram3 => WireFraming::Datagram3(number),
+        let envelope = match conn.envelope {
+            EnvelopeChoice::Auto => match proto.envelope {
+                ShapeEnvelope::Jsonrpc => WireEnvelope::Jsonrpc,
+                ShapeEnvelope::Call1 => WireEnvelope::Call1,
+                ShapeEnvelope::Call2 => WireEnvelope::Call2(number),
+                ShapeEnvelope::Call3 => WireEnvelope::Call3(number),
             },
-            FramingChoice::Datagram => WireFraming::Datagram,
-            FramingChoice::Datagram2 => WireFraming::Datagram2(number),
-            FramingChoice::Datagram3 => WireFraming::Datagram3(number),
-            FramingChoice::Jsonrpc => WireFraming::Jsonrpc,
+            EnvelopeChoice::Call1 => WireEnvelope::Call1,
+            EnvelopeChoice::Call2 => WireEnvelope::Call2(number),
+            EnvelopeChoice::Call3 => WireEnvelope::Call3(number),
+            EnvelopeChoice::Jsonrpc => WireEnvelope::Jsonrpc,
         };
         let codec = conn.wire_format;
-        let bad_combo = framing == WireFraming::Jsonrpc && codec != Codec::Json;
+        let bad_combo = envelope == WireEnvelope::Jsonrpc && codec != Codec::Json;
 
-        // `comline@2`, when the package runs it on a connection framing and
+        // `comline.handshake@2`, when the package runs it on a connection envelope and
         // both ends carry a `Hello`: the runtime's own exchange, each message
         // a frame, judged by its rules (a stale end may still connect,
         // degraded, or be refused with a reason).
-        let comline2 = match (&client.hello, &server.hello, framing) {
-            (Some(c), Some(s), WireFraming::Datagram2(_) | WireFraming::Datagram3(_)) => {
+        let handshake2 = match (&client.hello, &server.hello, envelope) {
+            (Some(c), Some(s), WireEnvelope::Call2(_) | WireEnvelope::Call3(_)) => {
                 let params = session
                     .shape
                     .connection
@@ -329,17 +329,17 @@ impl Engine {
                     .and_then(|c| serde_json::to_value(&c.params).ok())
                     .and_then(|p| serde_json::from_value::<Params>(p).ok())
                     .unwrap_or_default();
-                Some(comline2_exchange(params, c, s))
+                Some(handshake2_exchange(params, c, s))
             }
             _ => None,
         };
         let mut negotiated = None;
 
         // Handshake: record a frame each way (the inspector shows them) and
-        // refuse on a mismatch. The two ends always agree on codec + framing, so
+        // refuse on a mismatch. The two ends always agree on codec + envelope, so
         // only the IR hash can disagree — the version-skew demo. A partition
         // cuts the handshake too → also a refusal.
-        let error = if let Some(exchange) = comline2 {
+        let error = if let Some(exchange) = handshake2 {
             let mut cut = false;
             for (dir, message) in &exchange.messages {
                 cut |= matches!(
@@ -348,7 +348,7 @@ impl Engine {
                 );
             }
             if bad_combo {
-                Some("json-rpc framing requires the json codec".to_string())
+                Some("the jsonrpc@1 envelope requires the json codec".to_string())
             } else if cut {
                 Some("handshake".to_string())
             } else {
@@ -361,13 +361,13 @@ impl Engine {
                 }
             }
         } else {
-            let c_hs = handshake_frame(&client.ir_hash, codec.name(), framing.name());
-            let s_hs = handshake_frame(&server.ir_hash, codec.name(), framing.name());
+            let c_hs = handshake_frame(&client.ir_hash, codec.name(), envelope.name());
+            let s_hs = handshake_frame(&server.ir_hash, codec.name(), envelope.name());
             let c = channel.send(Direction::Request, &c_hs, 0.0, &mut self.rng);
             let s = channel.send(Direction::Response, &s_hs, 0.0, &mut self.rng);
             let cut = matches!(c, SendOutcome::Dropped) || matches!(s, SendOutcome::Dropped);
             if bad_combo {
-                Some("json-rpc framing requires the json codec".to_string())
+                Some("the jsonrpc@1 envelope requires the json codec".to_string())
             } else if cut || client.ir_hash != server.ir_hash {
                 Some("handshake".to_string())
             } else {
@@ -383,7 +383,7 @@ impl Engine {
             server_id: server.id.clone(),
             client_name: client.name.clone(),
             server_name: server.name.clone(),
-            framing,
+            envelope,
             codec,
             types: session
                 .shape
@@ -487,7 +487,7 @@ impl Engine {
                 .iter()
                 .map(|f| f.name.as_str())
                 .collect(),
-            framing: w.framing,
+            envelope: w.envelope,
             codec: w.codec,
             error: w.error.as_deref(),
             dead: w.dead,
@@ -538,7 +538,7 @@ impl Engine {
             .find(|(_, f)| f.name == fn_name)
             .ok_or(RuntimeError::UnknownCall)?;
         let call_id = function.call_id();
-        // `comline@2`'s `degrade`: a call the server lacks fails here, and
+        // `comline.handshake@2`'s `degrade`: a call the server lacks fails here, and
         // never reaches the wire.
         if let Some(negotiated) = &wire.negotiated {
             negotiated.check_call(wire.protocol_number, call_id)?;
@@ -546,14 +546,14 @@ impl Engine {
         let one_way = function.oneway;
         let timeout_ms = wire.timeout_ms;
 
-        // The body first, laid out by the function's arguments; the framing
+        // The body first, laid out by the function's arguments; the envelope
         // then carries it as it is.
         let mut body = Vec::new();
         wire.codec
             .encode_body(params, Body::Args(&function.args), &wire.types, &mut body)?;
         let mut frame = Vec::new();
         let id = self.next_request_id + 1;
-        wire.framing
+        wire.envelope
             .encode_request(call_id, fn_name, id, one_way, &body, &mut frame);
         self.next_request_id = id;
         wire.fn_of.insert(id, index);
@@ -663,7 +663,7 @@ impl Engine {
         let Some(wire) = self.wires.get_mut(conn_id) else {
             return;
         };
-        let Some(req) = wire.framing.decode_request(request_frame) else {
+        let Some(req) = wire.envelope.decode_request(request_frame) else {
             return;
         };
         let request_id = req.request_id;
@@ -704,15 +704,15 @@ impl Engine {
         let Some(wire) = self.wires.get(conn_id) else {
             return;
         };
-        let Some((request_id, envelope)) = wire.framing.decode_response(response_frame) else {
+        let Some((request_id, outcome)) = wire.envelope.decode_response(response_frame) else {
             return;
         };
-        let result = match envelope {
-            Envelope::Ok(payload) => match wire.decode_ok(request_id, payload) {
+        let result = match outcome {
+            Outcome::Ok(payload) => match wire.decode_ok(request_id, payload) {
                 Ok(value) => CallResult::Ok(value),
                 Err(_) => CallResult::Undecodable("ok body did not decode".into()),
             },
-            Envelope::Err { id, body } => {
+            Outcome::Err { id, body } => {
                 let body = if body.is_empty() {
                     Value::Null
                 } else {
@@ -720,7 +720,7 @@ impl Engine {
                 };
                 CallResult::Err { ordinal: id, body }
             }
-            Envelope::Fault => CallResult::Fault,
+            Outcome::Fault => CallResult::Fault,
         };
         self.settle(request_id, result);
     }
@@ -730,11 +730,11 @@ impl Engine {
         let Some(wire) = self.wires.get(conn_id) else {
             return;
         };
-        let framing = wire.framing;
+        let envelope = wire.envelope;
         let mut resp = Vec::new();
         let mut note = None;
         // A behaviour's value that the wire format can't carry — under
-        // `packed@1`, one that isn't the declared type — is the provider
+        // `comline.packed@1`, one that isn't the declared type — is the provider
         // failing, so it goes out as a fault rather than leaving the call to
         // hang.
         let unencodable = |what: &str| {
@@ -747,23 +747,23 @@ impl Engine {
             SimOutcome::Ok(value) => {
                 let mut body = Vec::new();
                 if wire.encode_ok(request_id, &value, &mut body).is_ok() {
-                    framing.encode_response_ok(request_id, &body, &mut resp);
+                    envelope.encode_response_ok(request_id, &body, &mut resp);
                 } else {
-                    framing.encode_response_fault(request_id, &mut resp);
+                    envelope.encode_response_fault(request_id, &mut resp);
                     note = unencodable("reply");
                 }
             }
             SimOutcome::Err { ordinal, data } => {
                 let mut body = Vec::new();
                 if wire.encode_err(ordinal, &data, &mut body).is_ok() {
-                    framing.encode_response_err(request_id, ordinal, &body, &mut resp);
+                    envelope.encode_response_err(request_id, ordinal, &body, &mut resp);
                 } else {
-                    framing.encode_response_fault(request_id, &mut resp);
+                    envelope.encode_response_fault(request_id, &mut resp);
                     note = unencodable("error's data");
                 }
             }
             SimOutcome::Fault { note: why } => {
-                framing.encode_response_fault(request_id, &mut resp);
+                envelope.encode_response_fault(request_id, &mut resp);
                 note = why;
             }
             SimOutcome::None => return,
@@ -896,19 +896,19 @@ fn build_behaviors(server: &Instance, proto: &ProtocolShape, schema: &SchemaShap
         .collect()
 }
 
-/// The framing / codec combinations the compare panel runs (2g). JSON-RPC pairs
+/// The envelope / codec combinations the compare panel runs (2g). JSON-RPC pairs
 /// only with JSON.
-pub const TRANSPORT_MATRIX: [(FramingChoice, Codec); 10] = [
-    (FramingChoice::Datagram3, Codec::Packed),
-    (FramingChoice::Datagram3, Codec::Json),
-    (FramingChoice::Datagram3, Codec::Msgpack),
-    (FramingChoice::Datagram2, Codec::Packed),
-    (FramingChoice::Datagram2, Codec::Json),
-    (FramingChoice::Datagram2, Codec::Msgpack),
-    (FramingChoice::Datagram, Codec::Packed),
-    (FramingChoice::Datagram, Codec::Json),
-    (FramingChoice::Datagram, Codec::Msgpack),
-    (FramingChoice::Jsonrpc, Codec::Json),
+pub const TRANSPORT_MATRIX: [(EnvelopeChoice, Codec); 10] = [
+    (EnvelopeChoice::Call3, Codec::Packed),
+    (EnvelopeChoice::Call3, Codec::Json),
+    (EnvelopeChoice::Call3, Codec::Msgpack),
+    (EnvelopeChoice::Call2, Codec::Packed),
+    (EnvelopeChoice::Call2, Codec::Json),
+    (EnvelopeChoice::Call2, Codec::Msgpack),
+    (EnvelopeChoice::Call1, Codec::Packed),
+    (EnvelopeChoice::Call1, Codec::Json),
+    (EnvelopeChoice::Call1, Codec::Msgpack),
+    (EnvelopeChoice::Jsonrpc, Codec::Json),
 ];
 
 /// One combo's run: its label, the frame log, and the settled call outcome.
@@ -920,7 +920,7 @@ pub struct MatrixRun {
 
 /// Run the same call on connection `conn_id` over each transport combo, on a
 /// throwaway engine per combo (so the session isn't disturbed). The decoded
-/// bodies should match across all of them — divergence is a framing / codec bug.
+/// bodies should match across all of them — divergence is an envelope / codec bug.
 pub fn compare_transports(
     session: &Session,
     conn_id: &str,
@@ -929,15 +929,15 @@ pub fn compare_transports(
 ) -> Vec<MatrixRun> {
     TRANSPORT_MATRIX
         .iter()
-        .map(|&(framing, codec)| {
+        .map(|&(envelope, codec)| {
             let mut s = session.clone();
-            s.set_transport(conn_id, framing, codec);
+            s.set_transport(conn_id, envelope, codec);
             let mut engine = Engine::new();
             engine.rebuild(&s);
             let id = engine.call(conn_id, fn_name, params).ok();
             engine.run();
             MatrixRun {
-                label: format!("{}/{}", framing_label(framing), codec.label()),
+                label: format!("{}/{}", envelope_label(envelope), codec.label()),
                 frames: engine
                     .tap(conn_id)
                     .map(|t| t.frames.clone())
@@ -948,37 +948,37 @@ pub fn compare_transports(
         .collect()
 }
 
-fn framing_label(f: FramingChoice) -> &'static str {
+fn envelope_label(f: EnvelopeChoice) -> &'static str {
     match f {
-        FramingChoice::Jsonrpc => "jsonrpc",
-        FramingChoice::Datagram2 => "datagram@2",
-        FramingChoice::Datagram3 => "datagram@3",
-        _ => "datagram",
+        EnvelopeChoice::Jsonrpc => "jsonrpc@1",
+        EnvelopeChoice::Call2 => "comline.call@2",
+        EnvelopeChoice::Call3 => "comline.call@3",
+        _ => "comline.call@1",
     }
 }
 
-/// A `comline@2` exchange between a client and a server, run to its end.
-struct Comline2Exchange {
+/// A `comline.handshake@2` exchange between a client and a server, run to its end.
+struct Handshake2Exchange {
     /// Each message, in the order sent, with its direction.
     messages: Vec<(Direction, Vec<u8>)>,
     /// What the client end agreed, or why the connection was refused.
     result: Result<Negotiated, Refusal>,
 }
 
-/// Run `comline@2` between a client sending the `Hello` `client` (hex) and a
+/// Run `comline.handshake@2` between a client sending the `Hello` `client` (hex) and a
 /// server sending `server`, both with `params`, through the runtime's sans-IO
-/// [`Comline2`]: `offer` (the client offers, the server answers, the client
+/// [`V2`]: `offer` (the client offers, the server answers, the client
 /// gives its verdict) or `symmetric` (both send a `Hello` and a verdict).
-fn comline2_exchange(params: Params, client: &str, server: &str) -> Comline2Exchange {
-    let end = |hex: &str| -> Option<Comline2> {
+fn handshake2_exchange(params: Params, client: &str, server: &str) -> Handshake2Exchange {
+    let end = |hex: &str| -> Option<V2> {
         let bytes = from_hex(hex)?;
         match Message::decode(&bytes).ok()? {
-            Message::Hello(hello) => Some(Comline2::new(params, hello)),
+            Message::Hello(hello) => Some(V2::new(params, hello)),
             _ => None,
         }
     };
     let (Some(c), Some(s)) = (end(client), end(server)) else {
-        return Comline2Exchange {
+        return Handshake2Exchange {
             messages: vec![],
             result: Err(Refusal {
                 reason: comline_runtime::contract::Reason::Malformed,
@@ -1007,7 +1007,7 @@ fn comline2_exchange(params: Params, client: &str, server: &str) -> Comline2Exch
             match (answer.result, concluded.result, verdict) {
                 (Err(r), _, _) | (_, Err(r), _) => Err(r),
                 (Ok(server_agreed), Ok(client_agreed), Some(verdict)) => {
-                    Comline2::finish(Side::Responder, server_agreed, &verdict)
+                    V2::finish(Side::Responder, server_agreed, &verdict)
                         .map(|_| client_agreed)
                 }
                 (Ok(_), Ok(client_agreed), None) => Ok(client_agreed),
@@ -1032,17 +1032,17 @@ fn comline2_exchange(params: Params, client: &str, server: &str) -> Comline2Exch
             messages.push((Direction::Response, s_verdict.clone()));
             match (c_step.result, s_step.result) {
                 (Ok(c_agreed), Ok(s_agreed)) => {
-                    Comline2::finish(Side::Responder, s_agreed, &c_verdict)
-                        .and_then(|_| Comline2::finish(Side::Initiator, c_agreed, &s_verdict))
+                    V2::finish(Side::Responder, s_agreed, &c_verdict)
+                        .and_then(|_| V2::finish(Side::Initiator, c_agreed, &s_verdict))
                 }
                 (Err(r), _) | (_, Err(r)) => Err(r),
             }
         }
     };
-    Comline2Exchange { messages, result }
+    Handshake2Exchange { messages, result }
 }
 
-/// A `comline@2` refusal as the connection's error: `handshake`, then why
+/// A `comline.handshake@2` refusal as the connection's error: `handshake`, then why
 /// and which end refused, as the runtime reports it.
 fn refusal_text(r: &Refusal) -> String {
     let reason = serde_json::to_value(r.reason)
@@ -1071,14 +1071,14 @@ fn from_hex(hex: &str) -> Option<Vec<u8>> {
 }
 
 /// A 31-byte handshake frame carrying the instance's IR hash and the connection's
-/// wire-format / framing names (hashed in).
-fn handshake_frame(ir_hash: &str, wire_format: &str, framing: &str) -> Vec<u8> {
+/// wire-format / envelope names (hashed in).
+fn handshake_frame(ir_hash: &str, wire_format: &str, envelope: &str) -> Vec<u8> {
     let hash = ir_hash
         .strip_prefix("0x")
         .and_then(|h| u64::from_str_radix(h, 16).ok())
         .unwrap_or(0);
     let mut buf = Vec::new();
-    HandshakeFrame::new(hash, wire_format, framing, 0).encode(&mut buf);
+    HandshakeFrame::new(hash, wire_format, envelope, 0).encode(&mut buf);
     buf
 }
 
@@ -1252,7 +1252,7 @@ mod tests {
         // `echo` replies with the arguments, which aren't a `Message`: only a
         // self-describing format carries them.
         let mut session = chat::session();
-        session.set_transport(CONN, FramingChoice::Auto, Codec::Json);
+        session.set_transport(CONN, EnvelopeChoice::Auto, Codec::Json);
         let mut e = Engine::new();
         e.sync(&session);
 
@@ -1483,18 +1483,18 @@ mod tests {
         assert!(e.connection_dead(&c_gw_backend), "so is the hung upstream");
     }
 
-    // ── framing / codec matrix (2g) ─────────────────────────────────────
+    // ── envelope / codec matrix (2g) ─────────────────────────────────────
 
     #[test]
     fn a_call_round_trips_over_every_transport_combo() {
-        for (framing, codec) in TRANSPORT_MATRIX {
+        for (envelope, codec) in TRANSPORT_MATRIX {
             let mut session = chat::session();
-            session.set_transport(chat::CONN, framing, codec);
+            session.set_transport(chat::CONN, envelope, codec);
             let mut e = Engine::new();
             e.sync(&session);
             assert!(
                 e.connection_error(chat::CONN).is_none(),
-                "{framing:?}/{codec:?} connected"
+                "{envelope:?}/{codec:?} connected"
             );
 
             let id = e.call(chat::CONN, "send", &json!(["hi"])).unwrap();
@@ -1502,16 +1502,16 @@ mod tests {
             assert_eq!(
                 e.result(id),
                 Some(&CallResult::Ok(hello())),
-                "{framing:?}/{codec:?} decoded body"
+                "{envelope:?}/{codec:?} decoded body"
             );
         }
     }
 
     #[test]
-    fn a_provider_fault_round_trips_over_every_framing() {
-        for (framing, codec) in TRANSPORT_MATRIX {
+    fn a_provider_fault_round_trips_over_every_envelope() {
+        for (envelope, codec) in TRANSPORT_MATRIX {
             let mut session = chat::session();
-            session.set_transport(chat::CONN, framing, codec);
+            session.set_transport(chat::CONN, envelope, codec);
             let backend = session
                 .instances
                 .iter()
@@ -1532,7 +1532,7 @@ mod tests {
             assert_eq!(
                 e.result(id),
                 Some(&CallResult::Fault),
-                "{framing:?}/{codec:?} carried the fault"
+                "{envelope:?}/{codec:?} carried the fault"
             );
         }
     }
@@ -1580,12 +1580,12 @@ mod tests {
     #[test]
     fn json_rpc_with_msgpack_is_refused() {
         let mut session = chat::session();
-        session.set_transport(chat::CONN, FramingChoice::Jsonrpc, Codec::Msgpack);
+        session.set_transport(chat::CONN, EnvelopeChoice::Jsonrpc, Codec::Msgpack);
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(
             e.connection_error(chat::CONN),
-            Some("json-rpc framing requires the json codec")
+            Some("the jsonrpc@1 envelope requires the json codec")
         );
     }
 
@@ -1605,7 +1605,7 @@ mod tests {
             );
         }
 
-        // the datagram + msgpack request frame is shorter than the datagram +
+        // the comline.call@1 + msgpack request frame is shorter than the comline.call@1 +
         // json one, and the json-rpc one is a text frame
         let req_bytes = |label: &str| {
             runs.iter()
@@ -1618,25 +1618,25 @@ mod tests {
                 .bytes
                 .clone()
         };
-        let dg_json = req_bytes("datagram/json");
-        let dg_mp = req_bytes("datagram/msgpack");
-        let rpc = req_bytes("jsonrpc/json");
-        let dg2_json = req_bytes("datagram@2/json");
-        let dg_packed = req_bytes("datagram/packed");
+        let dg_json = req_bytes("comline.call@1/json");
+        let dg_mp = req_bytes("comline.call@1/msgpack");
+        let rpc = req_bytes("jsonrpc@1/json");
+        let dg2_json = req_bytes("comline.call@2/json");
+        let dg_packed = req_bytes("comline.call@1/packed");
         assert!(dg_mp.len() < dg_json.len(), "msgpack is tighter");
-        assert!(dg_packed.len() < dg_mp.len(), "packed@1 is tighter still");
+        assert!(dg_packed.len() < dg_mp.len(), "comline.packed@1 is tighter still");
         assert_eq!(
-            &req_bytes("datagram@2/packed")[2..],
+            &req_bytes("comline.call@2/packed")[2..],
             &dg_packed[..],
-            "the same call frame under datagram@2"
+            "the same call frame under comline.call@2"
         );
-        // datagram@2 adds the kind byte and the protocol number, then the same
+        // comline.call@2 adds the kind byte and the protocol number, then the same
         // call frame.
         assert_eq!(dg2_json.len(), dg_json.len() + 2);
         assert_eq!(&dg2_json[2..], &dg_json[..]);
-        // datagram@3 writes the kind, the protocol number and the function's
-        // wire number as varints, where datagram's call id is a `u16`.
-        let dg3_json = req_bytes("datagram@3/json");
+        // comline.call@3 writes the kind, the protocol number and the function's
+        // wire number as varints, where comline.call@1's call id is a `u16`.
+        let dg3_json = req_bytes("comline.call@3/json");
         assert_eq!(dg3_json.len(), dg_json.len() + 1);
         assert_eq!(dg3_json[0], 0, "a request");
         assert_eq!(&dg3_json[3..], &dg_json[2..]);
@@ -1645,10 +1645,10 @@ mod tests {
             .contains("\"method\":\"send\""));
     }
 
-    // ── packed@1 ────────────────────────────────────────────────────────
+    // ── comline.packed@1 ────────────────────────────────────────────────────────
 
     /// The chat fixture with `send` able to raise `Refused { why: string }`
-    /// (ordinal 3), over datagram@2 + `packed@1`.
+    /// (ordinal 3), over comline.call@2 + `comline.packed@1`.
     fn packed_session() -> Session {
         let mut session = chat::session();
         let schema = &mut session.shape.schemas[0];
@@ -1664,7 +1664,7 @@ mod tests {
                 optional: false,
             }],
         });
-        session.set_transport(CONN, FramingChoice::Datagram2, Codec::Packed);
+        session.set_transport(CONN, EnvelopeChoice::Call2, Codec::Packed);
         session
     }
 
@@ -1757,7 +1757,7 @@ mod tests {
         e.run();
         assert_eq!(e.result(id), Some(&CallResult::Fault));
         let note = payload_frames(&e, CONN)[1].note.clone().unwrap();
-        assert!(note.contains("packed@1"), "{note}");
+        assert!(note.contains("comline.packed@1"), "{note}");
     }
 
     #[test]
@@ -1773,36 +1773,36 @@ mod tests {
     #[test]
     fn json_rpc_with_packed_is_refused() {
         let mut session = chat::session();
-        session.set_transport(chat::CONN, FramingChoice::Jsonrpc, Codec::Packed);
+        session.set_transport(chat::CONN, EnvelopeChoice::Jsonrpc, Codec::Packed);
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(
             e.connection_error(chat::CONN),
-            Some("json-rpc framing requires the json codec")
+            Some("the jsonrpc@1 envelope requires the json codec")
         );
     }
 
-    /// A `comline@2` `Hello` for the `chat` package, hex: protocol 0 at line
+    /// A `comline.handshake@2` `Hello` for the `chat` package, hex: protocol 0 at line
     /// 0.1.0 with `shape`, functions `functions`.
     fn chat_hello(shape: u8, functions: &[u16]) -> String {
-        use comline_runtime::comline2::{
-            Encoding, EncodingKind, Hash128, Hello, PackageVersion, Protocol, Release,
+        use comline_runtime::handshake::v2::{
+            Hash128, Hello, PackageVersion, Protocol, Release, WireEntry, WireKind,
         };
         let hello = Hello {
             exchange: Exchange::Offer,
             package_id: Hash128([7; 16]),
             version: PackageVersion::release(0, 1, 0),
-            encodings: vec![
-                Encoding {
-                    kind: EncodingKind::Format,
+            wire: vec![
+                WireEntry {
+                    kind: WireKind::Format,
                     param_hash: Hash128([1; 16]),
                 },
-                Encoding {
-                    kind: EncodingKind::Framing,
+                WireEntry {
+                    kind: WireKind::Envelope,
                     param_hash: Hash128([2; 16]),
                 },
-                Encoding {
-                    kind: EncodingKind::Handshake,
+                WireEntry {
+                    kind: WireKind::Handshake,
                     param_hash: Hash128([3; 16]),
                 },
             ],
@@ -1820,18 +1820,18 @@ mod tests {
             .collect()
     }
 
-    /// The `chat` session on `datagram@3` and `comline@2`, `send` at wire
+    /// The `chat` session on `comline.call@3` and `comline.handshake@2`, `send` at wire
     /// number 5 (not its position), both ends sending `hello`.
-    fn comline2_session(params: &[(&str, &str)], hello: &str) -> Session {
+    fn handshake2_session(params: &[(&str, &str)], hello: &str) -> Session {
         let mut session = chat::session();
         let mut shape = session.shape.clone();
         let proto = &mut shape.schemas[0].protocols[0];
-        proto.framing = ShapeFraming::Datagram3;
+        proto.envelope = ShapeEnvelope::Call3;
         proto.number = Some(0);
         proto.functions[0].call = Some(5);
         shape.connection = Some(crate::shape::ConnectionShape {
-            framing: "datagram@3".into(),
-            handshake: "comline@2".into(),
+            envelope: "comline.call@3".into(),
+            handshake: "comline.handshake@2".into(),
             params: params
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1847,8 +1847,8 @@ mod tests {
     }
 
     #[test]
-    fn comline2_on_datagram3_handshakes_through_the_runtime_and_calls_by_number() {
-        let session = comline2_session(&[], &chat_hello(9, &[5]));
+    fn handshake2_on_call3_handshakes_through_the_runtime_and_calls_by_number() {
+        let session = handshake2_session(&[], &chat_hello(9, &[5]));
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(e.connection_error(CONN), None);
@@ -1878,8 +1878,8 @@ mod tests {
     }
 
     #[test]
-    fn comline2_symmetric_sends_two_hellos_and_two_verdicts() {
-        let session = comline2_session(&[("exchange", "symmetric")], &chat_hello(9, &[5]));
+    fn handshake2_symmetric_sends_two_hellos_and_two_verdicts() {
+        let session = handshake2_session(&[("exchange", "symmetric")], &chat_hello(9, &[5]));
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(e.connection_error(CONN), None);
@@ -1894,9 +1894,9 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_comline2_end_is_judged_by_its_rules() {
+    fn a_stale_handshake2_end_is_judged_by_its_rules() {
         // The server was placed before an edit: same version, another shape.
-        let mut session = comline2_session(&[], &chat_hello(9, &[5]));
+        let mut session = handshake2_session(&[], &chat_hello(9, &[5]));
         let server = session
             .instances
             .iter()
@@ -1913,7 +1913,7 @@ mod tests {
         // Under `warn` it connects, and a function the server lacks fails
         // locally (`degrade`), never reaching the wire.
         let mut session =
-            comline2_session(&[("same_version_differs", "warn")], &chat_hello(9, &[5]));
+            handshake2_session(&[("same_version_differs", "warn")], &chat_hello(9, &[5]));
         session.instances[server].hello = Some(chat_hello(8, &[]));
         let mut e = Engine::new();
         e.sync(&session);

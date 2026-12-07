@@ -197,7 +197,7 @@ mod tests {
     use crate::faults::no_faults;
     use crate::model::{ClockMode, InstanceSpec, Placement, Role};
     use crate::session_codec::decode_session;
-    use crate::shape::{FnShape, Framing, ProjectShape, ProtocolShape, SchemaShape, TypeRef};
+    use crate::shape::{FnShape, Envelope, ProjectShape, ProtocolShape, SchemaShape, TypeRef};
     use serde_json::json;
 
     fn shape() -> ProjectShape {
@@ -209,7 +209,7 @@ mod tests {
                 protocols: vec![ProtocolShape {
                     number: None,
                     name: "Chat".into(),
-                    framing: Framing::Datagram,
+                    envelope: Envelope::Call1,
                     functions: vec![FnShape {
                         call: None,
                         name: "send".into(),
@@ -429,12 +429,12 @@ mod tests {
     #[test]
     fn replay_applies_a_recorded_behaviour_edit() {
         // JSON bodies, so the test can read them straight off the frames — and
-        // `echo`'s reply (the arguments) isn't a `Message`, which `packed@1`
+        // `echo`'s reply (the arguments) isn't a `Message`, which `comline.packed@1`
         // would refuse to encode.
         let mut session = chat::session();
         session.set_transport(
             chat::CONN,
-            crate::model::FramingChoice::Auto,
+            crate::model::EnvelopeChoice::Auto,
             crate::format::Codec::Json,
         );
         let mut rec = recording_of(session);
@@ -472,7 +472,7 @@ mod tests {
             .iter()
             .filter(|f| f.kind == crate::frame::FrameKind::Response)
             .map(|f| {
-                // datagram@2 reply: [kind 1][protocol 0][request_id u64][tag u8][json body]
+                // comline.call@2 reply: [kind 1][protocol 0][request_id u64][tag u8][json body]
                 serde_json::from_slice(&f.bytes[11..]).unwrap()
             })
             .collect();

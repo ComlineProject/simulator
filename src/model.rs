@@ -60,9 +60,9 @@ pub struct Instance {
     /// rejects (the version-skew demo). [`Session::resync_instance`] snaps it
     /// forward.
     pub ir_hash: String,
-    /// Under `comline@2`: the `Hello` this instance sends, hex, kept like
+    /// Under `comline.handshake@2`: the `Hello` this instance sends, hex, kept like
     /// [`Instance::ir_hash`] from when it was placed or last resynced, so a
-    /// stale instance's handshake is judged by `comline@2`'s own rules.
+    /// stale instance's handshake is judged by `comline.handshake@2`'s own rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hello: Option<String>,
     /// The canvas node hosting this instance.
@@ -81,29 +81,31 @@ pub struct Node {
     pub instance_ids: Vec<String>,
 }
 
-/// Which framing a connection speaks — `Auto` follows the protocol's `@framing`,
-/// the others override it (for the framing / codec compare, 2g).
+/// Which envelope a connection speaks — `Auto` follows the protocol's `@envelope`,
+/// the others override it (for the envelope / codec compare, 2g).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FramingChoice {
+pub enum EnvelopeChoice {
     #[default]
+    #[serde(rename = "auto")]
     Auto,
-    Datagram,
-    #[serde(rename = "datagram@2")]
-    Datagram2,
-    #[serde(rename = "datagram@3")]
-    Datagram3,
+    #[serde(rename = "comline.call@1")]
+    Call1,
+    #[serde(rename = "comline.call@2")]
+    Call2,
+    #[serde(rename = "comline.call@3")]
+    Call3,
+    #[serde(rename = "jsonrpc@1")]
     Jsonrpc,
 }
 
-impl FramingChoice {
+impl EnvelopeChoice {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "auto" => Some(FramingChoice::Auto),
-            "datagram" => Some(FramingChoice::Datagram),
-            "datagram@2" => Some(FramingChoice::Datagram2),
-            "datagram@3" => Some(FramingChoice::Datagram3),
-            "jsonrpc" => Some(FramingChoice::Jsonrpc),
+            "auto" => Some(EnvelopeChoice::Auto),
+            "comline.call@1" => Some(EnvelopeChoice::Call1),
+            "comline.call@2" => Some(EnvelopeChoice::Call2),
+            "comline.call@3" => Some(EnvelopeChoice::Call3),
+            "jsonrpc@1" => Some(EnvelopeChoice::Jsonrpc),
             _ => None,
         }
     }
@@ -118,12 +120,13 @@ pub struct Connection {
     /// The unreliable-wire spec for this connection. Mutated in place by the
     /// inspector; the engine hands the same object to both transports.
     pub faults: FaultSpec,
-    /// The framing this connection speaks. Old links without the field decode
-    /// as `Auto`.
+    /// The envelope this connection speaks. Links without the field (and
+    /// links from before the envelope rename, whose `framing` key is
+    /// ignored) decode as `Auto`.
     #[serde(default)]
-    pub framing: FramingChoice,
-    /// The wire format (`packed@1` / JSON / MessagePack). A new connection
-    /// speaks `packed@1`; an old link without the field decodes as JSON, the
+    pub envelope: EnvelopeChoice,
+    /// The wire format (`comline.packed@1` / JSON / MessagePack). A new connection
+    /// speaks `comline.packed@1`; an old link without the field decodes as JSON, the
     /// only format there was when it was made.
     #[serde(default = "Codec::json")]
     pub wire_format: Codec,
@@ -250,7 +253,7 @@ impl Session {
         let ir_hash = find_protocol(&self.shape, &spec.schema_ns, &spec.protocol)
             .map(|(schema, _)| schema.ir_hash.clone())
             .unwrap_or_else(|| "0x0".to_string());
-        let hello = self.shape.comline2_hello().map(str::to_string);
+        let hello = self.shape.handshake2_hello().map(str::to_string);
 
         let node_id = match place
             .node_id
@@ -362,16 +365,16 @@ impl Session {
             client_id: client_id.to_string(),
             server_id: server_id.to_string(),
             faults: no_faults(),
-            framing: FramingChoice::Auto,
+            envelope: EnvelopeChoice::Auto,
             wire_format: Codec::default(),
         });
         Ok(id)
     }
 
-    /// Set a connection's framing / wire format (the compare axes, 2g).
-    pub fn set_transport(&mut self, conn_id: &str, framing: FramingChoice, wire_format: Codec) {
+    /// Set a connection's envelope / wire format (the compare axes, 2g).
+    pub fn set_transport(&mut self, conn_id: &str, envelope: EnvelopeChoice, wire_format: Codec) {
         if let Some(conn) = self.connections.iter_mut().find(|c| c.id == conn_id) {
-            conn.framing = framing;
+            conn.envelope = envelope;
             conn.wire_format = wire_format;
         }
     }
@@ -488,7 +491,7 @@ impl Session {
             find_protocol(&self.shape, &inst.schema_ns, &inst.protocol)
                 .map(|(schema, _)| schema.ir_hash.clone())
         });
-        let hello = self.shape.comline2_hello().map(str::to_string);
+        let hello = self.shape.handshake2_hello().map(str::to_string);
         if let (Some(hash), Some(inst)) = (hash, self.instance_mut(id)) {
             inst.ir_hash = hash;
             inst.hello = hello;
@@ -545,7 +548,7 @@ mod tests {
         let conn = s.connections.iter().find(|c| c.id == id).unwrap();
         assert_eq!(conn.wire_format, Codec::Packed);
 
-        // A link from before `packed@1` has no `wireFormat` key.
+        // A link from before `comline.packed@1` has no `wireFormat` key.
         let mut old = serde_json::to_value(conn).unwrap();
         old.as_object_mut().unwrap().remove("wireFormat").unwrap();
         let back: Connection = serde_json::from_value(old).unwrap();
