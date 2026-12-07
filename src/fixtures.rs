@@ -8,7 +8,7 @@ use crate::behavior::BehaviorKind;
 use crate::engine::Engine;
 use crate::model::{InstanceSpec, Placement, Role, Session};
 use crate::shape::{
-    ArgShape, FieldShape, FnShape, Framing, ProjectShape, ProtocolShape, SchemaShape, TypeDef,
+    ArgShape, FieldShape, FnShape, Envelope, ProjectShape, ProtocolShape, SchemaShape, TypeDef,
     TypeRef,
 };
 use serde_json::json;
@@ -59,7 +59,7 @@ pub fn message_type() -> TypeDef {
     }
 }
 
-/// A `chat` project — protocol `Chat` (datagram) with the given functions, the
+/// A `chat` project — protocol `Chat` (comline.call@2) with the given functions, the
 /// `Message` type, and a given IR hash (tests vary the hash to exercise skew).
 pub fn shape_with(functions: Vec<FnShape>, ir_hash: &str) -> ProjectShape {
     ProjectShape {
@@ -70,7 +70,7 @@ pub fn shape_with(functions: Vec<FnShape>, ir_hash: &str) -> ProjectShape {
             protocols: vec![ProtocolShape {
                 number: None,
                 name: "Chat".into(),
-                framing: Framing::Datagram2,
+                envelope: Envelope::Call2,
                 functions,
             }],
             errors: vec![],

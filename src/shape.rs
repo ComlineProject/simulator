@@ -21,25 +21,25 @@ pub struct ProjectShape {
 /// The package's connection: what every protocol on it shares.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct ConnectionShape {
-    /// Canonical: `datagram@3`, `datagram@2`, ...
-    pub framing: String,
-    /// Canonical: `comline@2`, `comline@1` or `none`.
+    /// Canonical: `comline.call@3`, `comline.call@2`, ...
+    pub envelope: String,
+    /// Canonical: `comline.handshake@2`, `comline.handshake@1` or `none`.
     pub handshake: String,
-    /// `comline@2`'s four parameters, each as written or its default.
+    /// `comline.handshake@2`'s four parameters, each as written or its default.
     #[serde(default)]
     pub params: std::collections::BTreeMap<String, String>,
-    /// Under `comline@2`: the encoded `Hello` this package's ends send, hex,
+    /// Under `comline.handshake@2`: the encoded `Hello` this package's ends send, hex,
     /// as the generators embed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hello: Option<String>,
 }
 
 impl ProjectShape {
-    /// The `comline@2` `Hello` the package's ends send, hex, when its
-    /// connection runs `comline@2`.
-    pub fn comline2_hello(&self) -> Option<&str> {
+    /// The `comline.handshake@2` `Hello` the package's ends send, hex, when its
+    /// connection runs `comline.handshake@2`.
+    pub fn handshake2_hello(&self) -> Option<&str> {
         let c = self.connection.as_ref()?;
-        (c.handshake == "comline@2").then_some(())?;
+        (c.handshake == "comline.handshake@2").then_some(())?;
         c.hello.as_deref()
     }
 }
@@ -57,26 +57,29 @@ pub struct SchemaShape {
     pub types: Vec<TypeDef>,
 }
 
-/// How a protocol frames its calls on the wire.
+/// How a protocol's calls go on the wire: its envelope, by its canonical
+/// name.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Framing {
-    Datagram,
+pub enum Envelope {
+    /// One protocol to a transport, called one way.
+    #[serde(rename = "comline.call@1")]
+    Call1,
     /// A connection, where either end can call.
-    #[serde(rename = "datagram@2")]
-    Datagram2,
-    /// The default: `datagram@2`, with a call addressed by wire numbers.
-    #[serde(rename = "datagram@3")]
-    Datagram3,
+    #[serde(rename = "comline.call@2")]
+    Call2,
+    /// The default: `comline.call@2`, with a call addressed by wire numbers.
+    #[serde(rename = "comline.call@3")]
+    Call3,
+    #[serde(rename = "jsonrpc@1")]
     Jsonrpc,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct ProtocolShape {
     pub name: String,
-    pub framing: Framing,
+    pub envelope: Envelope,
     /// The number its frames carry on the connection, as the generators
-    /// address it: its wire number under `datagram@3`, else its position.
+    /// address it: its wire number under `comline.call@3`, else its position.
     /// Absent: worked out by position ([`protocol_number`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u16>,
@@ -88,7 +91,7 @@ pub struct FnShape {
     pub name: String,
     /// 0-based position in the protocol.
     pub index: u32,
-    /// What its call carries on the wire: its wire number under `datagram@3`,
+    /// What its call carries on the wire: its wire number under `comline.call@3`,
     /// else its position. Absent: its position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<u16>,
@@ -196,8 +199,8 @@ pub fn find_protocol<'a>(
     Some((schema, protocol))
 }
 
-/// The number protocol `name` of schema `ns` carries on a datagram@2 or
-/// datagram@3 connection: the one the editor described, else its position
+/// The number protocol `name` of schema `ns` carries on a comline.call@2 or
+/// comline.call@3 connection: the one the editor described, else its position
 /// among every protocol in the project, schemas in order, as the generators
 /// number it. 0 for one that isn't there.
 pub fn protocol_number(shape: &ProjectShape, ns: &str, name: &str) -> u16 {
@@ -328,7 +331,7 @@ mod tests {
         let (schema, proto) = find_protocol(&shape, "chat", "Chat").unwrap();
 
         assert!(schema.ir_hash.starts_with("0x"));
-        assert_eq!(proto.framing, Framing::Datagram2);
+        assert_eq!(proto.envelope, Envelope::Call2);
         assert_eq!(proto.functions.len(), 1);
 
         let send = &proto.functions[0];
@@ -519,7 +522,7 @@ mod tests {
         let protocol = |name: &str| ProtocolShape {
             number: None,
             name: name.into(),
-            framing: Framing::Datagram2,
+            envelope: Envelope::Call2,
             functions: vec![],
         };
         let schema = |namespace: &str, protocols: Vec<ProtocolShape>| SchemaShape {

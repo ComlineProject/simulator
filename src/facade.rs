@@ -13,7 +13,7 @@ use crate::behavior::BehaviorKind;
 use crate::engine::{CallResult, Engine};
 use crate::format::Codec;
 use crate::framedecode::{describe_frame, DecodeCtx};
-use crate::model::FramingChoice;
+use crate::model::EnvelopeChoice;
 use crate::model::{InstanceSpec, Placement, Role, Session};
 use crate::record::{Input, Recorder, Recording};
 use crate::session_codec::{decode_session, encode_session};
@@ -273,25 +273,25 @@ impl Sim {
         Ok(())
     }
 
-    /// Set a connection's framing (`auto` / `datagram` / `jsonrpc`) and wire
+    /// Set a connection's envelope (`auto` / `comline.call@3` / `jsonrpc@1` / ...) and wire
     /// format (`packed` / `json` / `msgpack`), then re-open the wire.
     pub fn set_transport(
         &mut self,
         conn_id: &str,
-        framing: &str,
+        envelope: &str,
         wire_format: &str,
     ) -> Result<(), JsValue> {
-        let framing = FramingChoice::parse(framing)
-            .ok_or_else(|| js_err(format!("unknown framing {framing}")))?;
+        let envelope = EnvelopeChoice::parse(envelope)
+            .ok_or_else(|| js_err(format!("unknown envelope {envelope}")))?;
         let codec = Codec::parse(wire_format)
             .ok_or_else(|| js_err(format!("unknown wire format {wire_format}")))?;
-        self.session.set_transport(conn_id, framing, codec);
+        self.session.set_transport(conn_id, envelope, codec);
         self.engine.rebuild(&self.session);
         Ok(())
     }
 
-    /// Run the same call over each framing / codec combo (2g). Returns
-    /// `{ "datagram/json": { frames, result }, … }` JSON; the decoded bodies
+    /// Run the same call over each envelope / codec combo (2g). Returns
+    /// `{ "comline.call@3/json": { frames, result }, … }` JSON; the decoded bodies
     /// should match across all of them.
     pub fn compare(
         &self,
@@ -407,7 +407,7 @@ impl Sim {
             &DecodeCtx {
                 client_name: info.client_name,
                 server_name: info.server_name,
-                framing: info.framing,
+                envelope: info.envelope,
                 codec: info.codec,
                 fn_names: &info.fn_names,
                 functions: info.functions,
@@ -546,7 +546,7 @@ mod tests {
         // `echo` replies with the arguments, which aren't a `Message`: only a
         // self-describing format carries them.
         s.session
-            .set_transport(&conn, FramingChoice::Auto, Codec::Json);
+            .set_transport(&conn, EnvelopeChoice::Auto, Codec::Json);
         s.engine.sync(&s.session);
 
         s.try_set_behavior(&srv, "send", "echo", "{}").unwrap();
@@ -571,7 +571,7 @@ mod tests {
         // The script's reply isn't a `Message`: only a self-describing format
         // carries it.
         s.session
-            .set_transport(&conn, FramingChoice::Auto, Codec::Json);
+            .set_transport(&conn, EnvelopeChoice::Auto, Codec::Json);
         s.engine.sync(&s.session);
 
         let cfg = json!({ "source": "#{ echoed: params[0] }" }).to_string();
@@ -662,16 +662,16 @@ mod tests {
         .unwrap();
         let obj = out.as_object().unwrap();
         assert_eq!(obj.len(), 10);
-        assert!(obj.contains_key("datagram@3/packed"));
-        assert!(obj.contains_key("datagram@3/json"));
-        assert!(obj.contains_key("datagram@3/msgpack"));
-        assert!(obj.contains_key("datagram@2/packed"));
-        assert!(obj.contains_key("datagram/packed"));
-        assert!(obj.contains_key("datagram@2/json"));
-        assert!(obj.contains_key("datagram@2/msgpack"));
-        assert!(obj.contains_key("datagram/json"));
-        assert!(obj.contains_key("datagram/msgpack"));
-        assert!(obj.contains_key("jsonrpc/json"));
+        assert!(obj.contains_key("comline.call@3/packed"));
+        assert!(obj.contains_key("comline.call@3/json"));
+        assert!(obj.contains_key("comline.call@3/msgpack"));
+        assert!(obj.contains_key("comline.call@2/packed"));
+        assert!(obj.contains_key("comline.call@1/packed"));
+        assert!(obj.contains_key("comline.call@2/json"));
+        assert!(obj.contains_key("comline.call@2/msgpack"));
+        assert!(obj.contains_key("comline.call@1/json"));
+        assert!(obj.contains_key("comline.call@1/msgpack"));
+        assert!(obj.contains_key("jsonrpc@1/json"));
         for (label, run) in obj {
             assert_eq!(run["result"]["status"], "ok", "{label}");
             assert_eq!(
@@ -688,7 +688,7 @@ mod tests {
         s.session = chat::session();
         s.engine.sync(&s.session);
 
-        s.set_transport(chat::CONN, "jsonrpc", "json")
+        s.set_transport(chat::CONN, "jsonrpc@1", "json")
             .map_err(|_| ())
             .unwrap();
         let id = s.engine.call(chat::CONN, "send", &json!(["hi"])).unwrap();
@@ -699,15 +699,15 @@ mod tests {
         );
         // the request frame is now a json-rpc text frame
         let req: Value = serde_json::from_str(&s.describe_frame(chat::CONN, 3).unwrap()).unwrap();
-        assert_eq!(req["framing"], comline_runtime::contract::FRAMING_JSONRPC);
+        assert_eq!(req["envelope"], comline_runtime::contract::ENVELOPE_JSONRPC);
 
         // the parse succeeds but the combo is invalid → the connection is refused
-        s.set_transport(chat::CONN, "jsonrpc", "msgpack")
+        s.set_transport(chat::CONN, "jsonrpc@1", "msgpack")
             .map_err(|_| ())
             .unwrap();
         assert_eq!(
             s.connection_error(chat::CONN).as_deref(),
-            Some("json-rpc framing requires the json codec")
+            Some("the jsonrpc@1 envelope requires the json codec")
         );
     }
 

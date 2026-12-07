@@ -1,6 +1,6 @@
 //! `comline-simulator` — the simulation engine behind the Comline playground
 //! and tutorial. Wires protocol instances over the *real* `comline-runtime`
-//! contract (framing / envelope / handshake / dispatch), in-memory, driven as a
+//! contract (envelope / outcome / handshake / dispatch), in-memory, driven as a
 //! discrete-event simulation on a single thread so a virtual clock can pause it.
 //!
 //! Modules:
@@ -29,7 +29,7 @@ pub mod faults;
 pub mod format;
 pub mod frame;
 pub mod framedecode;
-pub mod framing;
+pub mod envelope;
 pub mod generic;
 pub mod model;
 pub mod packed;

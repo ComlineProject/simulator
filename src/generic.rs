@@ -6,7 +6,7 @@
 //! Ported from `GenericDispatch` in the playground's `generic.ts`. The consumer
 //! side (`GenericClient`) has no analogue here — the [`Pump`](crate::pump::Pump)
 //! owns the client half of a call directly, since there is no blocking
-//! `Client::call` to wrap. Framing the outcome into a response is the pump's job
+//! `Client::call` to wrap. Wrapping the outcome in a response is the pump's job
 //! too; this type stops at the [`BehaviorStep`].
 
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ impl GenericDispatch {
 
     /// Resolve the call and run its behaviour. `behaviors` is passed in (not
     /// held) so the pump keeps ownership of the live, swappable map. `types` is
-    /// every type the project declares — `packed@1` needs them to lay the
+    /// every type the project declares — `comline.packed@1` needs them to lay the
     /// arguments out.
     pub fn dispatch(
         &self,

@@ -4,7 +4,7 @@
 //! and `rmp-serde`.
 //!
 //! [`Codec`] is the enum the engine holds so a connection can pick a format; it
-//! implements [`WireFormat`] by dispatch. `packed@1` puts no tags on the wire,
+//! implements [`WireFormat`] by dispatch. `comline.packed@1` puts no tags on the wire,
 //! so an untyped value needs the schema to lay it out: the engine encodes and
 //! decodes bodies with [`Codec::encode_body`] / [`Codec::decode_body`].
 
@@ -77,7 +77,7 @@ pub enum Codec {
 }
 
 impl Codec {
-    /// JSON — what a connection in a session link from before `packed@1`
+    /// JSON — what a connection in a session link from before `comline.packed@1`
     /// speaks (its `wireFormat` key is absent).
     pub fn json() -> Self {
         Codec::Json
@@ -103,7 +103,7 @@ impl Codec {
         }
     }
 
-    /// Encode a call's body, laid out as `body`. `packed@1` needs the schema's
+    /// Encode a call's body, laid out as `body`. `comline.packed@1` needs the schema's
     /// `types` to know the layout; the self-describing formats ignore both.
     pub fn encode_body(
         &self,

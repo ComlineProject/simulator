@@ -544,7 +544,7 @@ fn set_at(obj: &mut Value, path: &str, value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shape::{ArgShape, FieldShape, Framing, ProtocolShape};
+    use crate::shape::{ArgShape, FieldShape, Envelope, ProtocolShape};
     use serde_json::json;
 
     fn schema_with(
@@ -555,7 +555,7 @@ mod tests {
         let proto = ProtocolShape {
             number: None,
             name: "P".into(),
-            framing: Framing::Datagram,
+            envelope: Envelope::Call1,
             functions,
         };
         let schema = SchemaShape {

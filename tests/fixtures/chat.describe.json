@@ -6,7 +6,7 @@
       "protocols": [
         {
           "name": "Chat",
-          "framing": "datagram@2",
+          "envelope": "comline.call@2",
           "functions": [
             {
               "name": "send",

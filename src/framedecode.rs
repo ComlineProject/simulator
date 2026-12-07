@@ -1,8 +1,8 @@
 //! Read a raw tap [`Frame`] back into something the inspector can show — the same
-//! framing / handshake decoders the engine uses, plus a decode of the sub-frame
+//! envelope / handshake decoders the engine uses, plus a decode of the sub-frame
 //! body with the connection's wire format. Ported from `framedecode.ts`.
 
-use comline_runtime::contract::{name_hash, Envelope, HandshakeFrame, RequestCall, WireFormat};
+use comline_runtime::contract::{name_hash, HandshakeFrame, Outcome, RequestCall, WireFormat};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::format::Codec;
 use crate::frame::Frame;
-use crate::framing::WireFraming;
+use crate::envelope::WireEnvelope;
 use crate::packed::Body;
 use crate::shape::{ErrorShape, FnShape, TypeDef};
 
@@ -20,8 +20,8 @@ use crate::shape::{ErrorShape, FnShape, TypeDef};
 pub struct FrameDetail {
     /// `"handshake"` | `"request"` | `"response"` | `"unknown"`.
     pub kind: &'static str,
-    /// The framing name, or `"undecodable"` when the body would not parse.
-    pub framing: String,
+    /// The envelope name, or `"undecodable"` when the body would not parse.
+    pub envelope: String,
     /// request: the function name (resolved from the call address).
     #[serde(rename = "fn", skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
@@ -47,10 +47,10 @@ pub struct FrameDetail {
     /// handshake: the fields it carries (names resolved where known).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handshake: Option<HandshakeDetail>,
-    /// handshake under `comline@2`: the message, as the runtime decodes it
+    /// handshake under `comline.handshake@2`: the message, as the runtime decodes it
     /// (`{ "type": "hello" | "answer" | "verdict", "message": ... }`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub comline2: Option<Value>,
+    pub handshake2: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,7 +64,7 @@ pub struct ErrDetail {
 pub struct HandshakeDetail {
     pub ir_hash: String,
     pub wire_format: String,
-    pub framing: String,
+    pub envelope: String,
     pub caps: u32,
 }
 
@@ -72,9 +72,9 @@ pub struct HandshakeDetail {
 pub struct DecodeCtx<'a> {
     pub client_name: &'a str,
     pub server_name: &'a str,
-    pub framing: WireFraming,
+    pub envelope: WireEnvelope,
     pub codec: Codec,
-    /// Function names in protocol order — resolves a datagram request's call id.
+    /// Function names in protocol order — resolves a comline.call request's call id.
     pub fn_names: &'a [&'a str],
     /// The protocol's functions, in order — a request's arguments are laid out
     /// by them.
@@ -101,10 +101,10 @@ impl DecodeCtx<'_> {
 }
 
 impl FrameDetail {
-    fn bare(kind: &'static str, framing: String) -> Self {
+    fn bare(kind: &'static str, envelope: String) -> Self {
         Self {
             kind,
-            framing,
+            envelope,
             function: None,
             request_id: None,
             params: None,
@@ -113,21 +113,21 @@ impl FrameDetail {
             fault: false,
             note: None,
             handshake: None,
-            comline2: None,
+            handshake2: None,
         }
     }
 }
 
-/// FNV-1a hash → readable name, for the handshake's wire-format / framing.
+/// FNV-1a hash → readable name, for the handshake's wire-format / envelope.
 fn name_of(hash: u64) -> String {
     for name in [
         comline_runtime::contract::FORMAT_JSON,
         comline_runtime::contract::FORMAT_MSGPACK,
         comline_runtime::contract::FORMAT_PACKED,
-        WireFraming::Datagram.name(),
-        WireFraming::Datagram2(0).name(),
-        WireFraming::Datagram3(0).name(),
-        WireFraming::Jsonrpc.name(),
+        WireEnvelope::Call1.name(),
+        WireEnvelope::Call2(0).name(),
+        WireEnvelope::Call3(0).name(),
+        WireEnvelope::Jsonrpc.name(),
     ] {
         if name_hash(name) == hash {
             return name.to_string();
@@ -140,9 +140,9 @@ fn name_of(hash: u64) -> String {
 /// decode is a `"<N undecodable bytes>"` placeholder with `decoded_ok = false`.
 ///
 /// A JSON-RPC frame carries its params / body as raw JSON regardless of the
-/// wire format, so those are always JSON-decoded; a datagram frame's body is
+/// wire format, so those are always JSON-decoded; a comline.call frame's body is
 /// whatever the connection's codec produced, laid out as `body` when it's known
-/// (`packed@1` can't be read without it).
+/// (`comline.packed@1` can't be read without it).
 fn body_of(
     bytes: &[u8],
     codec: Codec,
@@ -176,11 +176,11 @@ pub fn describe_frame(frame: &Frame, ctx: &DecodeCtx<'_>) -> FrameDetail {
     // Handshake — unambiguous: fixed length + `CO` magic.
     if bytes.len() == 31 {
         if let Some(hs) = HandshakeFrame::decode(bytes) {
-            let mut d = FrameDetail::bare("handshake", ctx.framing.name().to_string());
+            let mut d = FrameDetail::bare("handshake", ctx.envelope.name().to_string());
             d.handshake = Some(HandshakeDetail {
                 ir_hash: format!("{:#018x}", hs.ir_hash),
                 wire_format: name_of(hs.wire_format),
-                framing: name_of(hs.framing),
+                envelope: name_of(hs.envelope),
                 caps: hs.capabilities,
             });
             return d;
@@ -188,19 +188,19 @@ pub fn describe_frame(frame: &Frame, ctx: &DecodeCtx<'_>) -> FrameDetail {
     }
 
     if bytes.starts_with(&[0x43, 0x4f, 2]) {
-        if let Ok(message) = comline_runtime::comline2::Message::decode(bytes) {
-            let mut d = FrameDetail::bare("handshake", ctx.framing.name().to_string());
-            d.comline2 = serde_json::to_value(&message).ok();
+        if let Ok(message) = comline_runtime::handshake::v2::Message::decode(bytes) {
+            let mut d = FrameDetail::bare("handshake", ctx.envelope.name().to_string());
+            d.handshake2 = serde_json::to_value(&message).ok();
             return d;
         }
     }
 
-    let framing = ctx.framing;
-    let name = framing.name().to_string();
-    let jsonrpc = framing.is_named();
+    let envelope = ctx.envelope;
+    let name = envelope.name().to_string();
+    let jsonrpc = envelope.is_named();
 
     if frame.from == ctx.client_name {
-        let Some(req) = framing.decode_request(bytes) else {
+        let Some(req) = envelope.decode_request(bytes) else {
             return FrameDetail::bare("unknown", name);
         };
         let shape = match req.call {
@@ -227,13 +227,13 @@ pub fn describe_frame(frame: &Frame, ctx: &DecodeCtx<'_>) -> FrameDetail {
         return d;
     }
 
-    let Some((request_id, envelope)) = framing.decode_response(bytes) else {
+    let Some((request_id, outcome)) = envelope.decode_response(bytes) else {
         return FrameDetail::bare("unknown", name);
     };
     let mut d = FrameDetail::bare("response", name);
     d.request_id = Some(request_id.to_string());
-    match envelope {
-        Envelope::Ok(payload) => {
+    match outcome {
+        Outcome::Ok(payload) => {
             let (value, ok) = body_of(
                 payload,
                 ctx.codec,
@@ -243,20 +243,20 @@ pub fn describe_frame(frame: &Frame, ctx: &DecodeCtx<'_>) -> FrameDetail {
             );
             d.ok = Some(value);
             if !ok {
-                d.framing = "undecodable".into();
+                d.envelope = "undecodable".into();
             }
         }
-        Envelope::Err { id, body } => {
+        Outcome::Err { id, body } => {
             let (value, ok) = body_of(body, ctx.codec, jsonrpc, ctx.err_body(id), ctx.types);
             d.err = Some(ErrDetail {
                 ordinal: id,
                 body: value,
             });
             if !ok {
-                d.framing = "undecodable".into();
+                d.envelope = "undecodable".into();
             }
         }
-        Envelope::Fault => {
+        Outcome::Fault => {
             d.fault = true;
             d.note = frame.note.clone();
         }
@@ -294,7 +294,7 @@ mod tests {
             &DecodeCtx {
                 client_name: info.client_name,
                 server_name: info.server_name,
-                framing: info.framing,
+                envelope: info.envelope,
                 codec: info.codec,
                 fn_names: &info.fn_names,
                 functions: info.functions,
@@ -308,7 +308,7 @@ mod tests {
     /// [`chat::session`] with its connection speaking JSON.
     fn json_session() -> crate::model::Session {
         let mut session = chat::session();
-        session.set_transport(chat::CONN, crate::model::FramingChoice::Auto, Codec::Json);
+        session.set_transport(chat::CONN, crate::model::EnvelopeChoice::Auto, Codec::Json);
         session
     }
 
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(hs.kind, "handshake");
         let h = hs.handshake.unwrap();
         assert_eq!(h.wire_format, comline_runtime::contract::FORMAT_JSON);
-        assert_eq!(h.framing, WireFraming::Datagram2(0).name());
+        assert_eq!(h.envelope, WireEnvelope::Call2(0).name());
         assert_eq!(h.ir_hash, "0x9f2b1c7d4e6a8035"); // the `chat` fixture's placeholder hash
 
         let req = detail(&e, chat::CONN, 3);
@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_packed_request_and_response_decode_by_the_schema() {
-        let mut e = chat::engine(); // a new connection speaks `packed@1`
+        let mut e = chat::engine(); // a new connection speaks `comline.packed@1`
         e.call(chat::CONN, "send", &json!(["hi"])).unwrap();
         e.run();
 
@@ -356,19 +356,19 @@ mod tests {
 
         let req = detail(&e, chat::CONN, 3);
         assert_eq!(req.kind, "request");
-        assert_eq!(req.framing, WireFraming::Datagram2(0).name());
+        assert_eq!(req.envelope, WireEnvelope::Call2(0).name());
         assert_eq!(req.function.as_deref(), Some("send"));
         assert_eq!(req.params, Some(json!({ "text": "hi" })));
 
         let res = detail(&e, chat::CONN, 4);
         assert_eq!(res.kind, "response");
-        assert_eq!(res.framing, WireFraming::Datagram2(0).name());
+        assert_eq!(res.envelope, WireEnvelope::Call2(0).name());
         assert_eq!(res.ok, Some(json!({ "body": "HELLO", "seq": 1 })));
     }
 
     #[test]
     fn a_corrupted_response_body_reads_as_undecodable() {
-        // JSON: `packed@1` has no tags, so a flipped bit there often still
+        // JSON: `comline.packed@1` has no tags, so a flipped bit there often still
         // decodes — to the wrong value.
         let mut session = json_session();
         session.connections[0].faults.corrupt_prob = 1.0;
@@ -381,7 +381,7 @@ mod tests {
 
         let res = detail(&e, chat::CONN, 4);
         assert_eq!(res.kind, "response");
-        assert_eq!(res.framing, "undecodable");
+        assert_eq!(res.envelope, "undecodable");
     }
 
     #[test]
@@ -412,7 +412,7 @@ mod tests {
         assert!(res.err.is_none(), "a fault has no ordinal to show");
         assert!(res.ok.is_none());
         // and it is not reported as a broken frame
-        assert_ne!(res.framing, "undecodable");
+        assert_ne!(res.envelope, "undecodable");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 
-/// `[MAGIC:2][VERSION:1][ir_hash:8][wire:8][framing:8][caps:4]`
+/// `[MAGIC:2][VERSION:1][ir_hash:8][wire:8][envelope:8][caps:4]`
 const HANDSHAKE_LEN: usize = 31;
 
 /// Best-effort frame classification for the log.
@@ -45,14 +45,14 @@ pub struct Frame {
 
 /// Best-effort label for the log. The handshake frame is unambiguous (fixed
 /// length + `CO` magic); a JSON-RPC frame's `method` key marks it a request. A
-/// binary datagram request and response can't be told apart from the bytes
+/// binary comline.call request and response can't be told apart from the bytes
 /// alone, so those default to [`FrameKind::Request`] — the engine overrides
 /// `kind` when it knows the direction.
 pub fn classify(bytes: &[u8]) -> FrameKind {
     if bytes.len() == HANDSHAKE_LEN && bytes.first() == Some(&0x43) && bytes.get(1) == Some(&0x4f) {
         return FrameKind::Handshake;
     }
-    // A `comline@2` message: the `CO` magic, then its version, 2.
+    // A `comline.handshake@2` message: the `CO` magic, then its version, 2.
     if bytes.starts_with(&[0x43, 0x4f, 2]) {
         return FrameKind::Handshake;
     }
@@ -83,7 +83,7 @@ impl Tap {
 
     /// Record `bytes` crossing `from` → `to` at clock time `at`, tagged with an
     /// optional `fault` note. `kind_hint` is the sender's known direction — used
-    /// unless the bytes are unambiguously a handshake (a binary datagram request
+    /// unless the bytes are unambiguously a handshake (a binary comline.call request
     /// and response are otherwise indistinguishable). Returns the new frame's
     /// `seq`.
     pub fn record(
@@ -147,7 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_datagram_defaults_to_request() {
+    fn a_binary_call1_frame_defaults_to_request() {
         assert_eq!(classify(&[0x00, 0x01, 0x02, 0x03]), FrameKind::Request);
     }
 
@@ -171,7 +171,7 @@ mod tests {
         assert_eq!(
             tap.frames[1].kind,
             FrameKind::Response,
-            "the hint stands for a datagram"
+            "the hint stands for a comline.call frame"
         );
         assert_eq!(tap.frames[1].fault.as_deref(), Some("dropped"));
 

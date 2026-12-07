@@ -1,38 +1,39 @@
-//! The framings a connection can speak, all of them `comline-runtime`'s:
-//! `DatagramFraming`, `Datagram2Framing`, `Datagram3Framing` and
-//! `JsonRpcFraming`. The simulator
+//! The envelopes a connection can speak, all of them `comline-runtime`'s:
+//! `Call1Envelope`, `Call2Envelope`, `Call3Envelope` and
+//! `JsonRpcEnvelope`. The simulator
 //! frames and parses through them, so its frames are the runtime's, byte for
 //! byte.
 //!
-//! [`WireFraming`] is the enum the engine holds. It is *not* an impl of the
-//! runtime's `Framing` trait: a name-oriented framing needs the function name,
+//! [`WireEnvelope`] is the enum the engine holds. It is *not* an impl of the
+//! runtime's `Envelope` trait: a name-oriented envelope needs the function name,
 //! and that comes from a runtime-parsed `ProtocolShape` (not a `&'static str`
 //! the way `contract::Call` wants it). So requests go out through the
-//! framings' `encode_request_body`, which takes `(call_id, name)` and a body
+//! envelopes' `encode_request_body`, which takes `(call_id, name)` and a body
 //! the codec has already laid out.
 //!
 //! **Request ids are the simulator's own**, not a runtime `State`'s: it plays
 //! both ends of every connection on one simulated clock, so the engine hands
 //! out ids itself and tracks what's in flight, timed out or answered. The
-//! framings only write the id they're given.
+//! envelopes only write the id they're given.
 
 use comline_runtime::contract::{
-    ConnectionFraming, Datagram2Framing, Datagram3Framing, DatagramFraming, Envelope, Frame,
-    Framing, ProtocolNumber, Request,
+    Call1Envelope, Call2Envelope, Call3Envelope, ConnectionEnvelope, Envelope, Frame, Outcome,
+    ProtocolNumber, Request,
 };
-use comline_runtime::framing::JsonRpcFraming;
+use comline_runtime::envelope::JsonRpcEnvelope;
 
 /// How a connection frames its calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WireFraming {
-    Datagram,
-    /// `datagram@2`: every frame carries its kind and the protocol's number
+pub enum WireEnvelope {
+    /// `comline.call@1`: a request names its call but not its protocol.
+    Call1,
+    /// `comline.call@2`: every frame carries its kind and the protocol's number
     /// on the connection.
-    Datagram2(ProtocolNumber),
-    /// `datagram@3`, the default: `datagram@2` with a request addressed by
+    Call2(ProtocolNumber),
+    /// `comline.call@3`, the default: `comline.call@2` with a request addressed by
     /// wire numbers, the protocol's and the function's, as varints. Replies
-    /// are `datagram@2`'s.
-    Datagram3(ProtocolNumber),
+    /// are `comline.call@2`'s.
+    Call3(ProtocolNumber),
     /// JSON-RPC 2.0, as a lockstep `Client` speaks it: the simulator's
     /// JSON-RPC protocols are all provided by the server, and the Rust
     /// generator puts such a package on a `Client`, not a `Connection`. So
@@ -41,27 +42,27 @@ pub enum WireFraming {
     Jsonrpc,
 }
 
-impl WireFraming {
+impl WireEnvelope {
     pub fn name(self) -> &'static str {
         match self {
-            WireFraming::Datagram => comline_runtime::contract::FRAMING_DATAGRAM,
-            WireFraming::Datagram2(_) => comline_runtime::contract::FRAMING_DATAGRAM2,
-            WireFraming::Datagram3(_) => comline_runtime::contract::FRAMING_DATAGRAM3,
-            WireFraming::Jsonrpc => comline_runtime::contract::FRAMING_JSONRPC,
+            WireEnvelope::Call1 => comline_runtime::contract::ENVELOPE_CALL1,
+            WireEnvelope::Call2(_) => comline_runtime::contract::ENVELOPE_CALL2,
+            WireEnvelope::Call3(_) => comline_runtime::contract::ENVELOPE_CALL3,
+            WireEnvelope::Jsonrpc => comline_runtime::contract::ENVELOPE_JSONRPC,
         }
     }
 
-    /// `true` if this framing carries the call by name (JSON-RPC) rather than by
+    /// `true` if this envelope carries the call by name (JSON-RPC) rather than by
     /// the append-only ordinal.
     pub fn is_named(self) -> bool {
-        matches!(self, WireFraming::Jsonrpc)
+        matches!(self, WireEnvelope::Jsonrpc)
     }
 
     /// Frame a request around `body`, the params already encoded by the
-    /// connection's codec. `call_name` is for JSON-RPC; the datagram framings
-    /// ignore it. `one_way` is for a framing that can put it on the wire:
-    /// `datagram@2` can't, and the simulator's JSON-RPC is a `Client`'s (see
-    /// [`WireFraming::Jsonrpc`]), so today no frame depends on it.
+    /// connection's codec. `call_name` is for JSON-RPC; the comline.call envelopes
+    /// ignore it. `one_way` is for an envelope that can put it on the wire:
+    /// `comline.call@2` can't, and the simulator's JSON-RPC is a `Client`'s (see
+    /// [`WireEnvelope::Jsonrpc`]), so today no frame depends on it.
     pub fn encode_request(
         self,
         call_id: u16,
@@ -72,11 +73,11 @@ impl WireFraming {
         out: &mut Vec<u8>,
     ) {
         match self {
-            WireFraming::Datagram => {
-                DatagramFraming.encode_request_body(call_id, call_name, request_id, body, out)
+            WireEnvelope::Call1 => {
+                Call1Envelope.encode_request_body(call_id, call_name, request_id, body, out)
             }
-            WireFraming::Datagram2(protocol) => ConnectionFraming::encode_request_body(
-                &Datagram2Framing,
+            WireEnvelope::Call2(protocol) => ConnectionEnvelope::encode_request_body(
+                &Call2Envelope,
                 protocol,
                 call_id,
                 call_name,
@@ -85,8 +86,8 @@ impl WireFraming {
                 body,
                 out,
             ),
-            WireFraming::Datagram3(protocol) => ConnectionFraming::encode_request_body(
-                &Datagram3Framing,
+            WireEnvelope::Call3(protocol) => ConnectionEnvelope::encode_request_body(
+                &Call3Envelope,
                 protocol,
                 call_id,
                 call_name,
@@ -95,8 +96,8 @@ impl WireFraming {
                 body,
                 out,
             ),
-            WireFraming::Jsonrpc => Framing::encode_request_body(
-                &JsonRpcFraming,
+            WireEnvelope::Jsonrpc => Envelope::encode_request_body(
+                &JsonRpcEnvelope,
                 call_id,
                 call_name,
                 request_id,
@@ -108,65 +109,65 @@ impl WireFraming {
 
     pub fn decode_request<'f>(self, frame: &'f [u8]) -> Option<Request<'f>> {
         match self {
-            WireFraming::Datagram => DatagramFraming.decode_request(frame),
-            WireFraming::Datagram2(_) => match Datagram2Framing.decode(frame)? {
+            WireEnvelope::Call1 => Call1Envelope.decode_request(frame),
+            WireEnvelope::Call2(_) => match Call2Envelope.decode(frame)? {
                 Frame::Request { request, .. } => Some(request),
                 Frame::Reply { .. } => None,
             },
-            WireFraming::Datagram3(_) => match Datagram3Framing.decode(frame)? {
+            WireEnvelope::Call3(_) => match Call3Envelope.decode(frame)? {
                 Frame::Request { request, .. } => Some(request),
                 Frame::Reply { .. } => None,
             },
-            WireFraming::Jsonrpc => Framing::decode_request(&JsonRpcFraming, frame),
+            WireEnvelope::Jsonrpc => Envelope::decode_request(&JsonRpcEnvelope, frame),
         }
     }
 
     pub fn encode_response_ok(self, request_id: u64, payload: &[u8], out: &mut Vec<u8>) {
         match self {
-            WireFraming::Datagram => DatagramFraming.encode_response_ok(request_id, payload, out),
-            WireFraming::Datagram2(protocol) | WireFraming::Datagram3(protocol) => {
-                Datagram2Framing.encode_reply(protocol, request_id, &Envelope::Ok(payload), out)
+            WireEnvelope::Call1 => Call1Envelope.encode_response_ok(request_id, payload, out),
+            WireEnvelope::Call2(protocol) | WireEnvelope::Call3(protocol) => {
+                Call2Envelope.encode_reply(protocol, request_id, &Outcome::Ok(payload), out)
             }
-            WireFraming::Jsonrpc => JsonRpcFraming.encode_response_ok(request_id, payload, out),
+            WireEnvelope::Jsonrpc => JsonRpcEnvelope.encode_response_ok(request_id, payload, out),
         }
     }
 
     pub fn encode_response_err(self, request_id: u64, id: u16, body: &[u8], out: &mut Vec<u8>) {
         match self {
-            WireFraming::Datagram => DatagramFraming.encode_response_err(request_id, id, body, out),
-            WireFraming::Datagram2(protocol) | WireFraming::Datagram3(protocol) => Datagram2Framing
-                .encode_reply(protocol, request_id, &Envelope::Err { id, body }, out),
-            WireFraming::Jsonrpc => JsonRpcFraming.encode_response_err(request_id, id, body, out),
+            WireEnvelope::Call1 => Call1Envelope.encode_response_err(request_id, id, body, out),
+            WireEnvelope::Call2(protocol) | WireEnvelope::Call3(protocol) => Call2Envelope
+                .encode_reply(protocol, request_id, &Outcome::Err { id, body }, out),
+            WireEnvelope::Jsonrpc => JsonRpcEnvelope.encode_response_err(request_id, id, body, out),
         }
     }
 
     /// Frame a provider fault — a failure the schema declares no error for.
-    /// Each framing renders it in its own idiom: the datagram framing has a
+    /// Each envelope renders it in its own idiom: the comline.call envelope has a
     /// third tag, JSON-RPC uses its reserved `-32603 Internal error`.
     pub fn encode_response_fault(self, request_id: u64, out: &mut Vec<u8>) {
         match self {
-            WireFraming::Datagram => DatagramFraming.encode_response_fault(request_id, out),
-            WireFraming::Datagram2(protocol) | WireFraming::Datagram3(protocol) => {
-                Datagram2Framing.encode_reply(protocol, request_id, &Envelope::Fault, out)
+            WireEnvelope::Call1 => Call1Envelope.encode_response_fault(request_id, out),
+            WireEnvelope::Call2(protocol) | WireEnvelope::Call3(protocol) => {
+                Call2Envelope.encode_reply(protocol, request_id, &Outcome::Fault, out)
             }
-            WireFraming::Jsonrpc => JsonRpcFraming.encode_response_fault(request_id, out),
+            WireEnvelope::Jsonrpc => JsonRpcEnvelope.encode_response_fault(request_id, out),
         }
     }
 
-    pub fn decode_response<'f>(self, frame: &'f [u8]) -> Option<(u64, Envelope<'f>)> {
+    pub fn decode_response<'f>(self, frame: &'f [u8]) -> Option<(u64, Outcome<'f>)> {
         match self {
-            WireFraming::Datagram => DatagramFraming.decode_response(frame),
-            WireFraming::Datagram2(_) | WireFraming::Datagram3(_) => {
-                match Datagram2Framing.decode(frame)? {
+            WireEnvelope::Call1 => Call1Envelope.decode_response(frame),
+            WireEnvelope::Call2(_) | WireEnvelope::Call3(_) => {
+                match Call2Envelope.decode(frame)? {
                     Frame::Reply {
                         request_id,
-                        envelope,
+                        outcome,
                         ..
-                    } => Some((request_id, envelope)),
+                    } => Some((request_id, outcome)),
                     Frame::Request { .. } => None,
                 }
             }
-            WireFraming::Jsonrpc => JsonRpcFraming.decode_response(frame),
+            WireEnvelope::Jsonrpc => JsonRpcEnvelope.decode_response(frame),
         }
     }
 }
@@ -183,7 +184,7 @@ mod tests {
 
     #[test]
     fn jsonrpc_request_round_trips() {
-        let f = WireFraming::Jsonrpc;
+        let f = WireEnvelope::Jsonrpc;
         let mut frame = Vec::new();
         f.encode_request(0, "greet", 1, false, &json(&(7u32, "x")), &mut frame);
         assert_eq!(
@@ -199,13 +200,13 @@ mod tests {
 
     #[test]
     fn jsonrpc_ok_and_err_responses_round_trip() {
-        let f = WireFraming::Jsonrpc;
+        let f = WireEnvelope::Jsonrpc;
 
         let mut ok = Vec::new();
         f.encode_response_ok(9, br#"{"body":"hi"}"#, &mut ok);
         assert_eq!(
             f.decode_response(&ok),
-            Some((9, Envelope::Ok(br#"{"body":"hi"}"#)))
+            Some((9, Outcome::Ok(br#"{"body":"hi"}"#)))
         );
 
         let mut err = Vec::new();
@@ -214,7 +215,7 @@ mod tests {
             f.decode_response(&err),
             Some((
                 9,
-                Envelope::Err {
+                Outcome::Err {
                     id: 3,
                     body: br#"{"why":"no"}"#
                 }
@@ -223,17 +224,17 @@ mod tests {
     }
 
     #[test]
-    fn a_fault_round_trips_over_both_framings() {
+    fn a_fault_round_trips_over_both_envelopes() {
         for f in [
-            WireFraming::Datagram,
-            WireFraming::Datagram2(3),
-            WireFraming::Jsonrpc,
+            WireEnvelope::Call1,
+            WireEnvelope::Call2(3),
+            WireEnvelope::Jsonrpc,
         ] {
             let mut frame = Vec::new();
             f.encode_response_fault(9, &mut frame);
             assert_eq!(
                 f.decode_response(&frame),
-                Some((9, Envelope::Fault)),
+                Some((9, Outcome::Fault)),
                 "{f:?}"
             );
         }
@@ -242,7 +243,7 @@ mod tests {
     #[test]
     fn jsonrpc_renders_a_fault_as_its_own_internal_error() {
         let mut frame = Vec::new();
-        WireFraming::Jsonrpc.encode_response_fault(4, &mut frame);
+        WireEnvelope::Jsonrpc.encode_response_fault(4, &mut frame);
         assert_eq!(
             std::str::from_utf8(&frame).unwrap(),
             r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"Internal error"},"id":4}"#
@@ -254,14 +255,14 @@ mod tests {
         // -32601 is "method not found", not error ordinal 33039 (`-32601 as u16`).
         let frame = br#"{"jsonrpc":"2.0","error":{"code":-32601,"message":"nope"},"id":1}"#;
         assert_eq!(
-            WireFraming::Jsonrpc.decode_response(frame),
-            Some((1, Envelope::Fault))
+            WireEnvelope::Jsonrpc.decode_response(frame),
+            Some((1, Outcome::Fault))
         );
     }
 
     #[test]
-    fn datagram_still_works_through_the_enum() {
-        let f = WireFraming::Datagram;
+    fn call1_still_works_through_the_enum() {
+        let f = WireEnvelope::Call1;
         let mut frame = Vec::new();
         f.encode_request(2, "ignored", 5, false, &json(&("hi",)), &mut frame);
         let req = f.decode_request(&frame).unwrap();
@@ -270,17 +271,17 @@ mod tests {
 
         let mut resp = Vec::new();
         f.encode_response_ok(5, b"body", &mut resp);
-        assert_eq!(f.decode_response(&resp), Some((5, Envelope::Ok(b"body"))));
+        assert_eq!(f.decode_response(&resp), Some((5, Outcome::Ok(b"body"))));
     }
 
     #[test]
     fn the_two_request_frames_differ_as_their_specs_say() {
         let mut dg = Vec::new();
-        WireFraming::Datagram.encode_request(0, "send", 1, false, &json(&("hi",)), &mut dg);
+        WireEnvelope::Call1.encode_request(0, "send", 1, false, &json(&("hi",)), &mut dg);
         let mut rpc = Vec::new();
-        WireFraming::Jsonrpc.encode_request(0, "send", 1, false, &json(&("hi",)), &mut rpc);
+        WireEnvelope::Jsonrpc.encode_request(0, "send", 1, false, &json(&("hi",)), &mut rpc);
 
-        // datagram: [call_id u16 LE][request_id u64 LE][json params]
+        // comline.call@1: [call_id u16 LE][request_id u64 LE][json params]
         assert_eq!(&dg[..2], &[0, 0]);
         assert!(dg.ends_with(br#"["hi"]"#));
         // json-rpc: a self-describing text frame
@@ -290,8 +291,8 @@ mod tests {
     }
 
     #[test]
-    fn datagram2_frames_carry_their_kind_and_protocol() {
-        let f = WireFraming::Datagram2(3);
+    fn call2_frames_carry_their_kind_and_protocol() {
+        let f = WireEnvelope::Call2(3);
         let mut req = Vec::new();
         f.encode_request(2, "ignored", 5, false, &json(&("hi",)), &mut req);
         // [kind 0][protocol varint][call_id u16 LE][request_id u64 LE][params]
@@ -299,13 +300,13 @@ mod tests {
         let decoded = f.decode_request(&req).unwrap();
         assert_eq!(decoded.call, RequestCall::Id(2));
         assert_eq!(decoded.request_id, 5);
-        // A request is never mistaken for a reply, which datagram@1 can't tell.
+        // A request is never mistaken for a reply, which comline.call@1 can't tell.
         assert_eq!(f.decode_response(&req), None);
 
         let mut resp = Vec::new();
         f.encode_response_ok(5, b"body", &mut resp);
         assert_eq!(&resp[..2], &[1, 3]);
-        assert_eq!(f.decode_response(&resp), Some((5, Envelope::Ok(b"body"))));
+        assert_eq!(f.decode_response(&resp), Some((5, Outcome::Ok(b"body"))));
         assert_eq!(f.decode_request(&resp), None);
 
         let mut err = Vec::new();
@@ -314,7 +315,7 @@ mod tests {
             f.decode_response(&err),
             Some((
                 5,
-                Envelope::Err {
+                Outcome::Err {
                     id: 1,
                     body: b"why"
                 }
@@ -322,7 +323,7 @@ mod tests {
         );
     }
 
-    // The cases below are runtime#45's `framing-jsonrpc/found-*` conformance
+    // The cases below are runtime#45's `envelope-jsonrpc/found-*` conformance
     // vectors (runtime#41, #42), byte for byte.
 
     #[test]
@@ -339,7 +340,7 @@ mod tests {
                 "greet\u{e9}\u{1f600}",
             ),
         ] {
-            let req = WireFraming::Jsonrpc
+            let req = WireEnvelope::Jsonrpc
                 .decode_request(frame)
                 .unwrap_or_else(|| panic!("refused {name:?}"));
             let RequestCall::Name(read) = req.call else {
@@ -357,7 +358,7 @@ mod tests {
         // found-request-method-needs-escapes
         let name = "app.Chat/say \"hi\" \\ \n\t\u{1}\u{1f}\u{7f} \u{e9}\u{1f600}";
         let mut frame = Vec::new();
-        WireFraming::Jsonrpc.encode_request(0, name, 6, false, &json(&("hi",)), &mut frame);
+        WireEnvelope::Jsonrpc.encode_request(0, name, 6, false, &json(&("hi",)), &mut frame);
         let expected = format!(
             r#"{{"jsonrpc":"2.0","method":{},"params":["hi"],"id":6}}"#,
             serde_json::to_string(name).unwrap()
@@ -366,7 +367,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&frame).unwrap();
         assert_eq!(value["method"], name);
 
-        let req = WireFraming::Jsonrpc.decode_request(&frame).unwrap();
+        let req = WireEnvelope::Jsonrpc.decode_request(&frame).unwrap();
         let RequestCall::Name(read) = req.call else {
             panic!("{:?}", req.call)
         };
@@ -383,7 +384,7 @@ mod tests {
         ];
         for frame in requests {
             assert_eq!(
-                WireFraming::Jsonrpc.decode_request(frame),
+                WireEnvelope::Jsonrpc.decode_request(frame),
                 None,
                 "{}",
                 String::from_utf8_lossy(frame)
@@ -399,7 +400,7 @@ mod tests {
         ];
         for frame in responses {
             assert_eq!(
-                WireFraming::Jsonrpc.decode_response(frame),
+                WireEnvelope::Jsonrpc.decode_response(frame),
                 None,
                 "{}",
                 String::from_utf8_lossy(frame)
@@ -413,20 +414,20 @@ mod tests {
             &br#"{"jsonrpc":"2.0","method":7,"params":[],"id":1}"#[..],
             br#"{"jsonrpc":"2.0","method":"\ud800","params":[],"id":1}"#,
         ] {
-            assert_eq!(WireFraming::Jsonrpc.decode_request(frame), None);
+            assert_eq!(WireEnvelope::Jsonrpc.decode_request(frame), None);
         }
     }
 
     #[test]
     fn a_one_way_call_is_framed_as_a_client_frames_it() {
-        // No framing the simulator speaks puts one-way on the wire:
-        // datagram@1 and @2 have no bit for it, and its JSON-RPC is a
+        // No envelope the simulator speaks puts one-way on the wire:
+        // comline.call@1 and @2 have no bit for it, and its JSON-RPC is a
         // lockstep `Client`'s, whose `notify` keeps the `id`.
         let body = json(&("hi",));
         for f in [
-            WireFraming::Datagram,
-            WireFraming::Datagram2(3),
-            WireFraming::Jsonrpc,
+            WireEnvelope::Call1,
+            WireEnvelope::Call2(3),
+            WireEnvelope::Jsonrpc,
         ] {
             let (mut call, mut note) = (Vec::new(), Vec::new());
             f.encode_request(0, "note", 7, false, &body, &mut call);
@@ -435,7 +436,7 @@ mod tests {
             assert_eq!(f.decode_request(&note).unwrap().request_id, 7, "{f:?}");
         }
         let mut note = Vec::new();
-        WireFraming::Jsonrpc.encode_request(0, "note", 7, true, &body, &mut note);
+        WireEnvelope::Jsonrpc.encode_request(0, "note", 7, true, &body, &mut note);
         assert_eq!(
             std::str::from_utf8(&note).unwrap(),
             r#"{"jsonrpc":"2.0","method":"note","params":["hi"],"id":7}"#
