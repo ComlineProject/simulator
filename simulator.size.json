@@ -9,16 +9,16 @@
       "gzip_bytes": 256705
     },
     "simulator/wasm32-script": {
-      "bytes": 3821593,
-      "gzip_bytes": 757291
+      "bytes": 3821514,
+      "gzip_bytes": 757295
     },
     "simulator/wasm32-script-opt": {
-      "bytes": 2279050,
-      "gzip_bytes": 661081
+      "bytes": 2278977,
+      "gzip_bytes": 661087
     }
   },
-  "commit": "77c33a995c7f0fee41aba9c5427049c0630ca3a2",
+  "commit": "d0f13702fa9f5f777dd0d13c65c74d4df32db4bc",
   "format": 1,
-  "run": "https://github.com/ComlineProject/simulator/actions/runs/47916991723",
+  "run": "https://github.com/ComlineProject/simulator/actions/runs/49464053091",
   "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
 }
