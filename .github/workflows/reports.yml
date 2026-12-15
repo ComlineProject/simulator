@@ -96,7 +96,7 @@ jobs:
         with:
           name: wasm
           path: wasm
-      - uses: Kinflou/langsframew/.github/actions/report-size@c0e224284c3aea8d18e05d2cc19ab9aacd58c6bc # v0.1.0
+      - uses: Kinflou/langsframew/.github/actions/report-size@5cf2fc511fdbead4f7066ec6d2aebf28f0b51c00 # v0.3.1
         with:
           output: simulator.size.json
           toolchain: ${{ needs.build.outputs.toolchain }}
@@ -132,7 +132,7 @@ jobs:
         with:
           name: simulator.size.json
           path: reports
-      - uses: Kinflou/langsframew/.github/actions/publish-report@c0e224284c3aea8d18e05d2cc19ab9aacd58c6bc # v0.1.0
+      - uses: Kinflou/langsframew/.github/actions/publish-report@5cf2fc511fdbead4f7066ec6d2aebf28f0b51c00 # v0.3.1
         with:
           reports: reports/simulator.size.json
           readme: .github/reports-branch.md
