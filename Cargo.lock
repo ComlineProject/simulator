@@ -68,7 +68,7 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 [[package]]
 name = "comline-runtime"
 version = "0.1.0"
-source = "git+https://github.com/ComlineProject/runtime?rev=6a1273b7646c942f358cad992332b7e12a6d69fc#6a1273b7646c942f358cad992332b7e12a6d69fc"
+source = "git+https://github.com/ComlineProject/runtime?rev=35c8579f7159af4e463105c61b8d484d633309eb#35c8579f7159af4e463105c61b8d484d633309eb"
 dependencies = [
  "bytemuck",
  "serde",

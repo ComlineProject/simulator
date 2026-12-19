@@ -9,7 +9,8 @@
 //! decodes bodies with [`Codec::encode_body`] / [`Codec::decode_body`].
 
 use comline_runtime::contract::{
-    BufMut, RuntimeError, WireFormat, FORMAT_JSON, FORMAT_MSGPACK, FORMAT_PACKED,
+    BufMut, RuntimeError, SerializationCause, WireFormat, FORMAT_JSON, FORMAT_MSGPACK,
+    FORMAT_PACKED,
 };
 use comline_runtime::format::Packed;
 use serde::{Deserialize, Serialize};
@@ -31,13 +32,17 @@ impl WireFormat for Json {
         value: &T,
         out: &mut dyn BufMut,
     ) -> Result<(), RuntimeError> {
-        let bytes = serde_json::to_vec(value).map_err(|_| RuntimeError::Serialization)?;
+        let bytes = serde_json::to_vec(value).map_err(|_| RuntimeError::Encode {
+            cause: SerializationCause::Other,
+        })?;
         out.put_slice(&bytes);
         Ok(())
     }
 
     fn decode<'de, T: Deserialize<'de>>(&self, bytes: &'de [u8]) -> Result<T, RuntimeError> {
-        serde_json::from_slice(bytes).map_err(|_| RuntimeError::Serialization)
+        serde_json::from_slice(bytes).map_err(|_| RuntimeError::Decode {
+            cause: SerializationCause::Other,
+        })
     }
 }
 
@@ -55,13 +60,17 @@ impl WireFormat for MsgPack {
         value: &T,
         out: &mut dyn BufMut,
     ) -> Result<(), RuntimeError> {
-        let bytes = rmp_serde::to_vec_named(value).map_err(|_| RuntimeError::Serialization)?;
+        let bytes = rmp_serde::to_vec_named(value).map_err(|_| RuntimeError::Encode {
+            cause: SerializationCause::Other,
+        })?;
         out.put_slice(&bytes);
         Ok(())
     }
 
     fn decode<'de, T: Deserialize<'de>>(&self, bytes: &'de [u8]) -> Result<T, RuntimeError> {
-        rmp_serde::from_slice(bytes).map_err(|_| RuntimeError::Serialization)
+        rmp_serde::from_slice(bytes).map_err(|_| RuntimeError::Decode {
+            cause: SerializationCause::Other,
+        })
     }
 }
 
