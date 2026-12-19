@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use comline_runtime::handshake::v2::{Exchange, Message, Negotiated, Params, Refusal, V2};
-use comline_runtime::contract::{HandshakeFrame, Outcome, RuntimeError, Side, WireFormat};
+use comline_runtime::contract::{
+    HandshakeCause, HandshakeFrame, Outcome, RuntimeError, Side, TransportOp, WireFormat,
+};
 use serde_json::{json, Value};
 
 use crate::behavior::{BehaviorKind, BehaviorStep, SimOutcome};
@@ -522,9 +524,13 @@ impl Engine {
         fn_name: &str,
         params: &Value,
     ) -> Result<u64, RuntimeError> {
-        let wire = self.wires.get_mut(conn_id).ok_or(RuntimeError::Transport)?;
+        let wire = self.wires
+            .get_mut(conn_id)
+            .ok_or(RuntimeError::closed(TransportOp::Send))?;
         if wire.error.is_some() {
-            return Err(RuntimeError::Handshake);
+            return Err(RuntimeError::Handshake {
+                cause: HandshakeCause::Other,
+            });
         }
         if wire.dead {
             return Err(RuntimeError::Timeout);
@@ -1085,6 +1091,7 @@ fn handshake_frame(ir_hash: &str, wire_format: &str, envelope: &str) -> Vec<u8> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use comline_runtime::contract::UnavailableCause;
     use crate::faults::FaultDir;
     use crate::fixtures::{self as chat, CONN};
     use crate::frame::FrameKind;
@@ -1152,7 +1159,7 @@ mod tests {
         let mut e = chat::engine();
         assert_eq!(
             e.call("nope", "send", &json!([])).unwrap_err(),
-            RuntimeError::Transport
+            RuntimeError::closed(TransportOp::Send)
         );
         assert_eq!(
             e.call(CONN, "missing", &json!([])).unwrap_err(),
@@ -1182,7 +1189,9 @@ mod tests {
         assert_eq!(e.connection_error(CONN), Some("handshake"));
         assert_eq!(
             e.call(CONN, "send", &json!(["hi"])).unwrap_err(),
-            RuntimeError::Handshake
+            RuntimeError::Handshake {
+                cause: HandshakeCause::Other
+            }
         );
     }
 
@@ -1764,10 +1773,10 @@ mod tests {
     fn arguments_that_dont_fit_the_function_are_refused_at_the_call() {
         let mut e = Engine::new();
         e.sync(&packed_session());
-        assert_eq!(
+        assert!(matches!(
             e.call(CONN, "send", &json!([42])).unwrap_err(),
-            RuntimeError::Serialization
-        );
+            RuntimeError::Encode { .. }
+        ));
     }
 
     #[test]
@@ -1920,7 +1929,9 @@ mod tests {
         assert_eq!(e.connection_error(CONN), None);
         assert_eq!(
             e.call(CONN, "send", &json!(["hi"])),
-            Err(RuntimeError::Unavailable)
+            Err(RuntimeError::Unavailable {
+                cause: UnavailableCause::PeerLacks
+            })
         );
         assert!(!e
             .tap(CONN)
