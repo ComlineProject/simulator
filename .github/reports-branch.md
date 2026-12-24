@@ -12,4 +12,4 @@ from this branch's history:
 
 The report names the `main` commit it measured. Every publish is one commit
 here, so `git log -- simulator.size.json` is the series. The publishing
-action is `ComlineProject/observatory/.github/actions/publish-report`.
+action is langsframew's `publish-report`.
