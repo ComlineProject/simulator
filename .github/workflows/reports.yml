@@ -1,14 +1,15 @@
 name: Reports
 
-# Size report for the Observatory: the wasm build, before and after wasm-opt,
-# in the lean (no scripting) and the scripted flavour. On every push to `main`
-# (and a manual run) it's committed to the `reports` branch; elsewhere the
-# publish is a dry run. A pull request runs the build and the measuring only
-# when this workflow (or the build script) changes, and never the publish.
+# Observatory reports: the size of the wasm build, before and after wasm-opt, in
+# the lean (no scripting) and the scripted flavour, the test coverage, and the
+# compile time. On every push to `main` (and a manual run) they're committed to
+# the `reports` branch; elsewhere the publish is a dry run. A pull request runs
+# it only when this workflow (or the build script) changes.
 #
-# Three jobs, so that only `publish` can write and none of the repository's
-# code runs next to a write token: `build` (in the wasm CI image) makes the
-# four binaries, `size` measures them, `publish` commits the report.
+# Only `publish` can write, and none of the repository's code runs next to a
+# write token: `build` (in the wasm CI image) makes the four binaries, `size`
+# measures them, `coverage` and `compile` write theirs, `publish` commits the
+# reports.
 
 on:
   pull_request:
@@ -96,9 +97,9 @@ jobs:
         with:
           name: wasm
           path: wasm
-      - uses: Kinflou/langsframew/.github/actions/report-size@5cf2fc511fdbead4f7066ec6d2aebf28f0b51c00 # v0.3.1
+      - uses: Kinflou/langsframew/.github/actions/report-size@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
         with:
-          output: simulator.size.json
+          output: reports/simulator.size.json
           toolchain: ${{ needs.build.outputs.toolchain }}
           artifacts: |
             simulator/wasm32-opt=wasm/pkg/comline_simulator_bg.wasm
@@ -107,14 +108,62 @@ jobs:
             simulator/wasm32-script=wasm/raw-script/comline_simulator_bg.wasm
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: simulator.size.json
-          path: simulator.size.json
+          name: report-size
+          path: reports/simulator.size.json
+          if-no-files-found: error
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Kinflou/langsframew/.github/actions/report-rust-coverage@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
+        with:
+          output: reports/simulator.coverage.json
+          args: --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-coverage
+          path: reports/simulator.coverage.json
+          if-no-files-found: error
+
+  # The scripted build for wasm32, before wasm-bindgen and wasm-opt. No cache: it
+  # times a clean build, dependencies included.
+  compile:
+    name: compile time
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - uses: Kinflou/langsframew/.github/actions/report-rust-compile@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
+        with:
+          output: reports/simulator.compile.json
+          args: --locked --release --target wasm32-unknown-unknown
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-compile
+          path: reports/simulator.compile.json
           if-no-files-found: error
 
   publish:
     name: publish
-    needs: size
-    if: github.event_name != 'pull_request'
+    needs: [size, coverage, compile]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -127,13 +176,14 @@ jobs:
         with:
           fetch-depth: 0
           # This job pushes to the reports branch with the checkout's token.
-          persist-credentials: true
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: simulator.size.json
+          pattern: report-*
           path: reports
-      - uses: Kinflou/langsframew/.github/actions/publish-report@5cf2fc511fdbead4f7066ec6d2aebf28f0b51c00 # v0.3.1
+          merge-multiple: true
+      - uses: Kinflou/langsframew/.github/actions/publish-report@684f609dfd43d8fe8f2ca65153b20304fa4e498d # v0.19.0
         with:
-          reports: reports/simulator.size.json
+          reports: reports/simulator.size.json reports/simulator.coverage.json reports/simulator.compile.json
           readme: .github/reports-branch.md
           dry-run: ${{ github.ref != 'refs/heads/main' }}
