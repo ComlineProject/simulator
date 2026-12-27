@@ -1,24 +1,24 @@
 {
   "artifacts": {
     "simulator/wasm32": {
-      "bytes": 1236127,
-      "gzip_bytes": 286662
+      "bytes": 1230805,
+      "gzip_bytes": 285995
     },
     "simulator/wasm32-opt": {
-      "bytes": 675430,
-      "gzip_bytes": 257787
+      "bytes": 672405,
+      "gzip_bytes": 256945
     },
     "simulator/wasm32-script": {
-      "bytes": 3824807,
-      "gzip_bytes": 758464
+      "bytes": 3820819,
+      "gzip_bytes": 757885
     },
     "simulator/wasm32-script-opt": {
-      "bytes": 2281292,
-      "gzip_bytes": 662025
+      "bytes": 2278677,
+      "gzip_bytes": 661314
     }
   },
-  "commit": "28f16b82c5536e09d24e5938771a69f93572b775",
+  "commit": "ff0a2c4cd340ec2882de482e892c06745e6849cc",
   "format": 1,
-  "run": "https://github.com/ComlineProject/simulator/actions/runs/51570822876",
+  "run": "https://github.com/ComlineProject/simulator/actions/runs/52102737279",
   "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
 }
