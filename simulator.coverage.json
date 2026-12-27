@@ -1,0 +1,29 @@
+{
+  "commit": "642a3c99dd203ff0d08637a7344d0ff61301d4df",
+  "format": 1,
+  "run": "https://github.com/ComlineProject/simulator/actions/runs/52179550257",
+  "tool": "cargo-llvm-cov 0.9.1",
+  "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "totals": {
+    "functions": {
+      "covered": 603,
+      "total": 696
+    },
+    "lines": {
+      "covered": 5431,
+      "total": 5858
+    }
+  },
+  "units": {
+    "comline-simulator": {
+      "functions": {
+        "covered": 603,
+        "total": 696
+      },
+      "lines": {
+        "covered": 5431,
+        "total": 5858
+      }
+    }
+  }
+}

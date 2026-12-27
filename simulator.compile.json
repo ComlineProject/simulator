@@ -1,0 +1,14 @@
+{
+  "commit": "642a3c99dd203ff0d08637a7344d0ff61301d4df",
+  "format": 1,
+  "profile": "release",
+  "run": "https://github.com/ComlineProject/simulator/actions/runs/52179550257",
+  "runner": "github-hosted",
+  "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "total_seconds": 39.13,
+  "units": {
+    "comline-simulator": {
+      "seconds": 4.52
+    }
+  }
+}
