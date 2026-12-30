@@ -13,8 +13,9 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::{alphabet, Engine};
 use serde::{Deserialize, Serialize};
 
+use crate::engine::decode_hello;
 use crate::model::Session;
-use crate::shape::ProjectShape;
+use crate::shape::{find_protocol, ProjectShape};
 
 const VERSION: u32 = 1;
 
@@ -53,6 +54,9 @@ pub fn encode_session(session: &Session) -> String {
 /// string this build understands. Instances keep their stored `ir_hash`, so a
 /// schema that has moved on since the link was made loads them *stale* — the
 /// resync flow then applies.
+///
+/// A stored `Hello` can also be from before its format changed, and then no runtime
+/// reads it. An instance whose schema is still the same takes the current one.
 pub fn decode_session(encoded: &str, shape: ProjectShape) -> Option<Session> {
     let bytes = B64.decode(encoded.trim()).ok()?;
     let env: EnvelopeOwned = serde_json::from_slice(&bytes).ok()?;
@@ -62,6 +66,23 @@ pub fn decode_session(encoded: &str, shape: ProjectShape) -> Option<Session> {
     let mut session = env.session;
     session.shape = shape;
     session.reseed_counters();
+    let outdated: Vec<String> = session
+        .instances
+        .iter()
+        .filter(|i| {
+            i.hello
+                .as_deref()
+                .is_some_and(|h| decode_hello(h).is_none())
+        })
+        .filter(|i| {
+            find_protocol(&session.shape, &i.schema_ns, &i.protocol)
+                .is_some_and(|(schema, _)| schema.ir_hash == i.ir_hash)
+        })
+        .map(|i| i.id.clone())
+        .collect();
+    for id in outdated {
+        session.resync_instance(&id);
+    }
     Some(session)
 }
 
@@ -151,6 +172,60 @@ mod tests {
         assert_eq!((back.latency_ms, back.seed), (25.0, 99));
         // the shape is re-injected, never carried in the link
         assert_eq!(back.shape, chat_shape());
+    }
+
+    /// One package's `Hello`, from before and after each number in it got an identity.
+    const OLD_HELLO: &str = "434f020100706c617967726f756e6400000000000000010000030052185fd60992ad43029cc29962b3afb4014e6ede7cc8f5aa52ce169f9e656740e20258809aaf4b47d56c69b2c1fc9d4330c10100000100be5c782fc7798dcfa1ebcc312dc947a90100";
+    const HELLO: &str = "434f020100706c617967726f756e6400000000000000010000030052185fd60992ad43029cc29962b3afb4014e6ede7cc8f5aa52ce169f9e656740e20258809aaf4b47d56c69b2c1fc9d4330c10100494d4bec000100be5c782fc7798dcfa1ebcc312dc947a90100892e3b6800";
+
+    /// The `chat` shape on `comline.handshake@2`, its ends sending `hello`.
+    fn handshake2_shape(hello: &str) -> ProjectShape {
+        let mut shape = chat_shape();
+        shape.connection = Some(crate::shape::ConnectionShape {
+            envelope: "comline.call@3".into(),
+            handshake: "comline.handshake@2".into(),
+            params: Default::default(),
+            hello: Some(hello.into()),
+        });
+        shape
+    }
+
+    /// The `Hello`s a link's instances have once it's opened: a link made with
+    /// `stored` on an earlier schema where `edited`, opened where `HELLO` is current.
+    fn reopened(stored: &str, edited: bool) -> Vec<Option<String>> {
+        let mut session = peopled_session();
+        for i in &mut session.instances {
+            i.hello = Some(stored.into());
+            if edited {
+                i.ir_hash = "0xbefore".into();
+            }
+        }
+        decode_session(&encode_session(&session), handshake2_shape(HELLO))
+            .unwrap()
+            .instances
+            .into_iter()
+            .map(|i| i.hello)
+            .collect()
+    }
+
+    #[test]
+    fn a_hello_from_before_its_format_changed_is_replaced() {
+        assert!(decode_hello(OLD_HELLO).is_none());
+        assert!(decode_hello(HELLO).is_some());
+        assert_eq!(reopened(OLD_HELLO, false), vec![Some(HELLO.to_string()); 2]);
+    }
+
+    #[test]
+    fn an_end_on_an_earlier_schema_stays_stale() {
+        // Its own `Hello` can't be read, but the current one isn't its either.
+        assert_eq!(
+            reopened(OLD_HELLO, true),
+            vec![Some(OLD_HELLO.to_string()); 2]
+        );
+        // One that can be read is kept, whatever the schema.
+        let other = HELLO.replace("be5c782f", "00000000");
+        assert_eq!(reopened(&other, false), vec![Some(other.clone()); 2]);
+        assert_eq!(reopened(&other, true), vec![Some(other.clone()); 2]);
     }
 
     #[test]

@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use comline_runtime::handshake::v2::{Exchange, Message, Negotiated, Params, Refusal, V2};
+use comline_runtime::handshake::v2::{Exchange, Hello, Message, Negotiated, Params, Refusal, V2};
 use comline_runtime::contract::{
     HandshakeCause, HandshakeFrame, Outcome, RuntimeError, Side, TransportOp, WireFormat,
 };
@@ -976,13 +976,7 @@ struct Handshake2Exchange {
 /// [`V2`]: `offer` (the client offers, the server answers, the client
 /// gives its verdict) or `symmetric` (both send a `Hello` and a verdict).
 fn handshake2_exchange(params: Params, client: &str, server: &str) -> Handshake2Exchange {
-    let end = |hex: &str| -> Option<V2> {
-        let bytes = from_hex(hex)?;
-        match Message::decode(&bytes).ok()? {
-            Message::Hello(hello) => Some(V2::new(params, hello)),
-            _ => None,
-        }
-    };
+    let end = |hex: &str| decode_hello(hex).map(|hello| V2::new(params, hello));
     let (Some(c), Some(s)) = (end(client), end(server)) else {
         return Handshake2Exchange {
             messages: vec![],
@@ -1062,6 +1056,15 @@ fn refusal_text(r: &Refusal) -> String {
     match r.protocol {
         Some(p) => format!("handshake: {reason} on protocol {p}, refused by the {side}"),
         None => format!("handshake: {reason}, refused by the {side}"),
+    }
+}
+
+/// The `comline.handshake@2` `Hello` in `hex`. `None` for anything else, a `Hello`
+/// in a format this runtime doesn't read included.
+pub(crate) fn decode_hello(hex: &str) -> Option<Hello> {
+    match Message::decode(&from_hex(hex)?).ok()? {
+        Message::Hello(hello) => Some(hello),
+        _ => None,
     }
 }
 
@@ -1792,10 +1795,11 @@ mod tests {
     }
 
     /// A `comline.handshake@2` `Hello` for the `chat` package, hex: protocol 0 at line
-    /// 0.1.0 with `shape`, functions `functions`.
-    fn chat_hello(shape: u8, functions: &[u16]) -> String {
+    /// 0.1.0 with `shape`, and each of `functions` as its number and what that stands for.
+    fn chat_hello(shape: u8, functions: &[(u16, u8)]) -> String {
         use comline_runtime::handshake::v2::{
-            Hash128, Hello, PackageVersion, Protocol, Release, WireEntry, WireKind,
+            FunctionEntry, Hash128, Identity, PackageVersion, Protocol, Release, WireEntry,
+            WireKind,
         };
         let hello = Hello {
             exchange: Exchange::Offer,
@@ -1817,9 +1821,17 @@ mod tests {
             ],
             protocols: vec![Protocol {
                 number: 0,
+                identity: Identity([4; 4]),
                 line: Release::new(0, 1, 0),
                 shape_hash: Hash128([shape; 16]),
-                functions: functions.to_vec(),
+                functions: functions
+                    .iter()
+                    .map(|&(number, identity)| FunctionEntry {
+                        number,
+                        identity: Identity([identity; 4]),
+                    })
+                    .collect(),
+                additions: vec![],
             }],
         };
         Message::Hello(hello)
@@ -1857,7 +1869,7 @@ mod tests {
 
     #[test]
     fn handshake2_on_call3_handshakes_through_the_runtime_and_calls_by_number() {
-        let session = handshake2_session(&[], &chat_hello(9, &[5]));
+        let session = handshake2_session(&[], &chat_hello(9, &[(5, 1)]));
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(e.connection_error(CONN), None);
@@ -1888,7 +1900,7 @@ mod tests {
 
     #[test]
     fn handshake2_symmetric_sends_two_hellos_and_two_verdicts() {
-        let session = handshake2_session(&[("exchange", "symmetric")], &chat_hello(9, &[5]));
+        let session = handshake2_session(&[("exchange", "symmetric")], &chat_hello(9, &[(5, 1)]));
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(e.connection_error(CONN), None);
@@ -1905,13 +1917,13 @@ mod tests {
     #[test]
     fn a_stale_handshake2_end_is_judged_by_its_rules() {
         // The server was placed before an edit: same version, another shape.
-        let mut session = handshake2_session(&[], &chat_hello(9, &[5]));
+        let mut session = handshake2_session(&[], &chat_hello(9, &[(5, 1)]));
         let server = session
             .instances
             .iter()
             .position(|i| i.role == Role::Server)
             .unwrap();
-        session.instances[server].hello = Some(chat_hello(8, &[5]));
+        session.instances[server].hello = Some(chat_hello(8, &[(5, 1)]));
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(
@@ -1921,9 +1933,41 @@ mod tests {
 
         // Under `warn` it connects, and a function the server lacks fails
         // locally (`degrade`), never reaching the wire.
-        let mut session =
-            handshake2_session(&[("same_version_differs", "warn")], &chat_hello(9, &[5]));
+        let mut session = handshake2_session(
+            &[("same_version_differs", "warn")],
+            &chat_hello(9, &[(5, 1)]),
+        );
         session.instances[server].hello = Some(chat_hello(8, &[]));
+        let mut e = Engine::new();
+        e.sync(&session);
+        assert_eq!(e.connection_error(CONN), None);
+        assert_eq!(
+            e.call(CONN, "send", &json!(["hi"])),
+            Err(RuntimeError::Unavailable {
+                cause: UnavailableCause::PeerLacks
+            })
+        );
+        assert!(!e
+            .tap(CONN)
+            .unwrap()
+            .frames
+            .iter()
+            .any(|f| f.kind == FrameKind::Request));
+    }
+
+    #[test]
+    fn a_number_that_stands_for_another_function_is_never_called() {
+        // Both ends have a function 5, but the server's is another one.
+        let mut session = handshake2_session(
+            &[("same_version_differs", "warn")],
+            &chat_hello(9, &[(5, 1)]),
+        );
+        let server = session
+            .instances
+            .iter()
+            .position(|i| i.role == Role::Server)
+            .unwrap();
+        session.instances[server].hello = Some(chat_hello(8, &[(5, 2)]));
         let mut e = Engine::new();
         e.sync(&session);
         assert_eq!(e.connection_error(CONN), None);
