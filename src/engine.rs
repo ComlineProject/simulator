@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use comline_runtime::handshake::v2::{Exchange, Message, Negotiated, Params, Refusal, V2};
+use comline_runtime::handshake::v2::{Exchange, Hello, Message, Negotiated, Params, Refusal, V2};
 use comline_runtime::contract::{
     HandshakeCause, HandshakeFrame, Outcome, RuntimeError, Side, TransportOp, WireFormat,
 };
@@ -976,13 +976,7 @@ struct Handshake2Exchange {
 /// [`V2`]: `offer` (the client offers, the server answers, the client
 /// gives its verdict) or `symmetric` (both send a `Hello` and a verdict).
 fn handshake2_exchange(params: Params, client: &str, server: &str) -> Handshake2Exchange {
-    let end = |hex: &str| -> Option<V2> {
-        let bytes = from_hex(hex)?;
-        match Message::decode(&bytes).ok()? {
-            Message::Hello(hello) => Some(V2::new(params, hello)),
-            _ => None,
-        }
-    };
+    let end = |hex: &str| decode_hello(hex).map(|hello| V2::new(params, hello));
     let (Some(c), Some(s)) = (end(client), end(server)) else {
         return Handshake2Exchange {
             messages: vec![],
@@ -1062,6 +1056,15 @@ fn refusal_text(r: &Refusal) -> String {
     match r.protocol {
         Some(p) => format!("handshake: {reason} on protocol {p}, refused by the {side}"),
         None => format!("handshake: {reason}, refused by the {side}"),
+    }
+}
+
+/// The `comline.handshake@2` `Hello` in `hex`. `None` for anything else, a `Hello`
+/// in a format this runtime doesn't read included.
+pub(crate) fn decode_hello(hex: &str) -> Option<Hello> {
+    match Message::decode(&from_hex(hex)?).ok()? {
+        Message::Hello(hello) => Some(hello),
+        _ => None,
     }
 }
 
@@ -1795,7 +1798,7 @@ mod tests {
     /// 0.1.0 with `shape`, and each of `functions` as its number and what that stands for.
     fn chat_hello(shape: u8, functions: &[(u16, u8)]) -> String {
         use comline_runtime::handshake::v2::{
-            FunctionEntry, Hash128, Hello, Identity, PackageVersion, Protocol, Release, WireEntry,
+            FunctionEntry, Hash128, Identity, PackageVersion, Protocol, Release, WireEntry,
             WireKind,
         };
         let hello = Hello {
